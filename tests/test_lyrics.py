@@ -337,3 +337,16 @@ def test_fetch_lyrics_title_only_search_drops_other_artists():
     get, _ = _fake_lrclib([wrong])
     assert lyrics.fetch_lyrics("Fugees", "Killing Me Softly", 254,
                                lambda m: None, get=get) is None
+
+
+def test_fetch_lyrics_returns_other_versions_of_about_the_same_length():
+    short = dict(KMS, id=1, artistName="Fugees", plainLyrics="Strumming my pain")
+    full = dict(KMS, id=2, artistName="Fugees",
+                trackName="Fugees - Killing Me Softly With His Song",
+                plainLyrics="Strumming my pain\nI felt all flushed with fever")
+    lp = dict(full, id=3, duration=298, plainLyrics="the LP version")
+    get, seen = _fake_lrclib([short, full, lp])
+    got = lyrics.fetch_lyrics("Fugees", "Killing Me Softly", 254, lambda m: None, get=get)
+    assert got["plain"] == "Strumming my pain"
+    assert [o["plain"] for o in got["others"]] == [full["plainLyrics"]]   # not the 298 s one
+    assert any("q=Killing+Me+Softly+Fugees" in u for u in seen)

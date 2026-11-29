@@ -48,7 +48,8 @@ def test_fetch_lyrics_prefers_synced_of_the_same_length(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", fake)
     logs = []
     got = lyrics.fetch_lyrics("Oasis", "Wonderwall", 258.6, logs.append)
-    assert got == {"plain": "near", "synced": "[00:01.00]near"}
+    assert {k: got[k] for k in ("plain", "synced")} == {"plain": "near", "synced": "[00:01.00]near"}
+    assert got["duration"] == 260
     assert "duration=259" in fake.urls[0] and "artist_name=Oasis" in fake.urls[0]
     assert any("time-synced" in m for m in logs)
 
@@ -58,7 +59,7 @@ def test_fetch_lyrics_get_404_still_searches(monkeypatch):
         "/get?": http_error(404),
         "/search?": [{"duration": 100, "plainLyrics": "words", "syncedLyrics": None}]}))
     got = lyrics.fetch_lyrics("A", "T", 100, lambda m: None)
-    assert got == {"plain": "words", "synced": None}
+    assert {k: got[k] for k in ("plain", "synced")} == {"plain": "words", "synced": None}
 
 
 def test_fetch_lyrics_nothing_found_or_offline(monkeypatch):

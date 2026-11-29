@@ -79,8 +79,9 @@ def align_line(model, device, audio, words, s, e):
             owner.append(-1)
         toks += t
         owner += [wi] * len(t)
-    if not toks:
-        return None
+    end = len(audio) / SR if audio is not None else e
+    if not toks or min(e, end) - max(s, 0.0) < 0.2:
+        return None                 # no letters, or (almost) no audio there
     em, t0 = emissions(model, device, audio, s, e)
     if em.shape[0] < len(toks) * 2:
         return None
@@ -141,7 +142,10 @@ def realign(words, vocals, lang="en", log=None, min_score=MIN_SCORE, min_move=MI
         e = min(hi, max(w.end for w in ws) + PAD)
         if e - s < 0.2:
             continue
-        got = align_line(model, device, vocals, [w.text for w in ws], s, e)
+        try:
+            got = align_line(model, device, vocals, [w.text for w in ws], s, e)
+        except RuntimeError:        # one odd line must not stop the whole chart
+            got = None
         if not got or got[0] is None:
             continue
         w, (s1, _e1, score) = ws[0], got[0]

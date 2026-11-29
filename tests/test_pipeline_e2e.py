@@ -263,3 +263,18 @@ def test_rerun_into_the_song_folder_keeps_hand_added_tags(song):
     assert txt2 == txt
     hdr = open(txt2, encoding="utf-8").read()
     assert "#EDITION:Test Pack" in hdr and "#CREATOR:Gordon" in hdr
+
+
+def test_pick_lyrics_keeps_the_version_that_fits_what_whisper_heard():
+    from ultrastar import core, pipeline
+    from ultrastar.core import Word
+    heard = "strumming my pain with his fingers i felt all flushed with fever".split()
+    asr = [Word(t, i * 0.5, i * 0.5 + 0.4) for i, t in enumerate(heard)]
+    edit = {"plain": "Strumming my pain with his fingers", "synced": None, "name": "edit"}
+    full = {"plain": "Strumming my pain with his fingers\nI felt all flushed with fever",
+            "synced": None, "name": "full"}
+    opts = core.Options(mp3="x.mp3")
+    logs = []
+    assert pipeline.pick_lyrics([edit, full], asr, opts, logs.append) is full
+    assert "picked another LRCLIB version" in logs[0]
+    assert pipeline.pick_lyrics([full, edit], asr, opts) is full       # first wins ties

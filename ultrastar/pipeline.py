@@ -95,6 +95,49 @@ def _feedback_snapshot(txt, opts, info, log):
         log(f"  (couldn't save the auto-generated copy for the accuracy report: {e})")
 
 
+
+def fetched_lines(fetched, opts, log=lambda m: None):
+    """LRCLIB result -> (lyric_lines, windows, raw text), as generate() used
+    to do inline: time-synced lines when there are 3+ (and opts.use_synced),
+    else the plain lyrics, else the synced text without its times."""
+    raw = fetched.get("synced") or fetched.get("plain") or ""
+    lines = windows = None
+    if fetched.get("synced") and opts.use_synced:
+        entries = parse_lrc(fetched["synced"])
+        ls, wins = lrc_to_lines(entries, opts.keep_backing)
+        if len(ls) >= 3:
+            lines, windows = ls, wins
+            log(f"  using time-synced lyrics ({len(ls)} timed lines)")
+    if lines is None and fetched.get("plain"):
+        lines = parse_lyrics(fetched["plain"], opts.keep_backing)
+    if lines is None and fetched.get("synced"):
+        lines, _ = lrc_to_lines(parse_lrc(fetched["synced"]), opts.keep_backing)
+    return lines, windows, raw
+
+
+def lyrics_fit(lines, asr):
+    """How much of what Whisper heard these lyrics account for: lyric words
+    matched in order to Whisper's words (align.align_tokens)."""
+    from .align import align_tokens, norm
+    a = [norm(t) or f"\0a{i}" for i, t in enumerate(t for ln in lines for t in ln)]
+    b = [norm(w.text) or f"\0b{i}" for i, w in enumerate(asr)]
+    return sum(i2 - i1 for tag, i1, i2, _, _ in align_tokens(a, b) if tag == "equal")
+
+
+def pick_lyrics(cands, asr, opts, log=lambda m: None):
+    """The LRCLIB candidate whose words match the most of Whisper's
+    (the first one wins ties)."""
+    scored = []
+    for c in cands:
+        lines, _, _ = fetched_lines(c, opts)
+        scored.append((lyrics_fit(lines, asr) if lines else -1, c))
+    best = max(scored, key=lambda s: s[0])
+    if best[1] is not cands[0]:
+        log(f"  lyrics: picked another LRCLIB version that fits the recording better "
+            f"({best[0]} vs {scored[0][0]} words matched to Whisper)")
+    return best[1]
+
+
 def generate(opts, log=print):
     import librosa
     meta = read_tags(opts.mp3)
@@ -176,28 +219,27 @@ def generate(opts, log=print):
         elif opts.fetch_lyrics:
             fetched = fetch_lyrics(opts.artist, opts.title, len(mix) / SR, log)
             if fetched:
-                raw_lyrics = fetched.get("synced") or fetched.get("plain") or ""
-            if fetched and fetched.get("synced") and opts.use_synced:
-                entries = parse_lrc(fetched["synced"])
-                lines, wins = lrc_to_lines(entries, opts.keep_backing)
-                if len(lines) >= 3:
-                    lyric_lines, windows = lines, wins
-                    log(f"  using time-synced lyrics ({len(lines)} timed lines)")
-            if lyric_lines is None and fetched and fetched.get("plain"):
-                lyric_lines = parse_lyrics(fetched["plain"], opts.keep_backing)
-            if lyric_lines is None and fetched and fetched.get("synced"):
-                lyric_lines, windows = lrc_to_lines(parse_lrc(fetched["synced"]),
-                                                    opts.keep_backing)
-                if not opts.use_synced:
-                    windows = None
+                lyric_lines, windows, raw_lyrics = fetched_lines(fetched, opts, log)
         prompt = " ".join(" ".join(l) for l in lyric_lines)[:400] if lyric_lines else None
         asr = transcribe(vocals, opts, log, prompt)
         if not asr:
             raise RuntimeError("No speech/singing detected by Whisper.")
+        if fetched and len(fetched.get("others") or []) > 0:
+            # LRCLIB often has several versions (radio edit, album, live):
+            # keep the one that fits what Whisper heard in this recording
+            best = pick_lyrics([fetched] + fetched["others"], asr, opts, log)
+            if best is not fetched:
+                fetched = best
+                lyric_lines, windows, raw_lyrics = fetched_lines(fetched, opts, log)
         if lyric_lines:
             log("Aligning supplied lyrics to transcription...")
             words = align_lyrics(lyric_lines, asr, act, audio_end, opts.include_extras,
                                  windows, log)
+            late = [w for w in words if w.start >= audio_end - 0.25]
+            if late:     # lyrics of a longer version: lines pushed past the end
+                words = [w for w in words if w.start < audio_end - 0.25]
+                log(f"  dropped {len(late)} lyric words that don't fit before the end "
+                    "of the track (the lyrics are of a longer version?)")
             if not opts.keep_backing:
                 backing = backing_words(raw_lyrics)
                 if backing:

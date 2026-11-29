@@ -81,3 +81,21 @@ def test_realign_keeps_word_order_when_the_start_jumps_past_the_next_word(monkey
     assert [w.text for w in sorted(words, key=lambda w: w.start)] == ["I", "heard", "he", "sang"]
     assert [w.start for w in words] == [59.4, 59.7, pytest.approx(59.8), 60.4]
     assert all(a.end <= b.start for a, b in zip(words, words[1:]))
+
+
+def test_align_line_without_audio_in_the_window_gives_none():
+    # Killing Me Softly: a lyric line spread past the end of the track
+    audio = np.zeros(SR * 2, dtype=np.float32)
+    assert fa.align_line(None, "cpu", audio, ["with", "his", "song"], 2.5, 3.5) is None
+    assert fa.align_line(None, "cpu", audio, ["with"], 1.9, 2.4) is None   # 0.1 s left
+
+
+def test_realign_survives_a_line_the_model_cannot_take(monkeypatch):
+    monkeypatch.setattr(fa, "available", lambda lang="en": True)
+    monkeypatch.setattr(fa, "load_model", lambda device=None: (None, "cpu"))
+
+    def bad(*a, **k):
+        raise RuntimeError("Kernel size can't be greater than actual input size")
+    monkeypatch.setattr(fa, "align_line", bad)
+    words = [Word("Strumming", 1.0, 2.0, line=0)]
+    assert fa.realign(words, np.zeros(SR * 3, dtype=np.float32)) == 0

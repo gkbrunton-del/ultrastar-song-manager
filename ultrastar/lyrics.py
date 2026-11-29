@@ -131,12 +131,15 @@ def _artist_matches(found, variants):
                            for v in variants)
 
 
-def fetch_lyrics(artist, title, duration, log, get=None):
+def fetch_lyrics(artist, title, duration, log, get=None, max_others=8, near=10):
     """Look up lyrics on LRCLIB (https://lrclib.net), a free open API.
     Tries the artist as given, then each act in it without "The"
     (artist_variants), then a title-only search keeping results by one of
-    those acts that are about as long as the song.
-    -> {'plain': str|None, 'synced': str|None} or None"""
+    those acts that are about as long as the song.  Other versions within
+    `near` s of the song's length come back in 'others', so the pipeline can
+    keep the one that fits what Whisper heard (pipeline.pick_lyrics).
+    -> {'plain', 'synced', 'name', 'duration', 'others': [the other versions
+    found, same keys]} or None"""
     import json
     import urllib.error
     import urllib.parse
@@ -156,7 +159,7 @@ def fetch_lyrics(artist, title, duration, log, get=None):
         return [c for c in cs if isinstance(c, dict)
                 and (c.get("plainLyrics") or c.get("syncedLyrics"))]
     try:
-        cands = []
+        cands, found_as = [], None
         for a in variants:
             try:
                 cands.append(get(base + "get?" + urllib.parse.urlencode({
@@ -170,9 +173,23 @@ def fetch_lyrics(artist, title, duration, log, get=None):
             if a != artist:     # a part of the name: same title by someone else?
                 cands = [c for c in cands if abs((c.get("duration") or 0) - duration) <= 5]
             if cands:
+                found_as = a
                 if a != artist:
                     log(f"  (found under the artist name '{a}')")
                 break
+        if cands:
+            # one free-text search for other versions of the same song (an
+            # entry titled "Fugees - Killing Me Softly With His Song" had the
+            # full lyrics; the ones filed under the plain title were an edit)
+            try:
+                res = get(base + "search?" + urllib.parse.urlencode(
+                    {"q": f"{title} {found_as}"}))
+                ids = {c.get("id") for c in cands}
+                cands += [c for c in usable(res or []) if c.get("id") not in ids
+                          and _artist_matches(c.get("artistName"), variants)
+                          and abs((c.get("duration") or 0) - duration) <= near]
+            except Exception:
+                pass
         if not cands:
             res = get(base + "search?" + urllib.parse.urlencode({"q": title}))
             cands = [c for c in usable(res or [])
@@ -190,7 +207,19 @@ def fetch_lyrics(artist, title, duration, log, get=None):
                     break
         log(f"  Found: {best.get('artistName')} - {best.get('trackName')}"
             f"  ({'time-synced' if best.get('syncedLyrics') else 'plain'})")
-        return {"plain": best.get("plainLyrics"), "synced": best.get("syncedLyrics")}
+        others = []          # other versions, for pipeline.pick_lyrics
+        seen = {(best.get("plainLyrics"), best.get("syncedLyrics"))}
+        for c in cands:
+            key = (c.get("plainLyrics"), c.get("syncedLyrics"))
+            if (key not in seen and len(others) < max_others
+                    and abs((c.get("duration") or 0) - duration) <= near):
+                seen.add(key)
+                others.append({"plain": c.get("plainLyrics"), "synced": c.get("syncedLyrics"),
+                               "name": f"{c.get('artistName')} - {c.get('trackName')}",
+                               "duration": c.get("duration")})
+        return {"plain": best.get("plainLyrics"), "synced": best.get("syncedLyrics"),
+                "name": f"{best.get('artistName')} - {best.get('trackName')}",
+                "duration": best.get("duration"), "others": others}
     except Exception as e:
         log(f"  Lyrics lookup failed: {e}")
         return None
