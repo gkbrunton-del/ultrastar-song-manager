@@ -37,13 +37,14 @@ def show_help(root, title, text):
 
 
 class Tooltip:
-    """Hover text for a widget.  text: callable(event) or callable() -> str;
-    an empty string shows nothing.  Follows the mouse inside the widget, so it
-    works for Treeview rows too (see tree_tooltip)."""
+    """Hover text for a widget.  text: a string, or callable() -> str
+    (callable(event) with per_event=True); an empty string shows nothing.
+    Follows the mouse inside the widget, so it works for Treeview rows too
+    (see tree_tooltip)."""
     DELAY = 450
 
-    def __init__(self, widget, text):
-        self.w, self.text = widget, text
+    def __init__(self, widget, text, per_event=False):
+        self.w, self.text, self.per_event = widget, text, per_event
         self.tip, self.after, self.shown = None, None, None
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Motion>", self._schedule, add="+")
@@ -51,10 +52,9 @@ class Tooltip:
         widget.bind("<ButtonPress>", self.hide, add="+")
 
     def _text(self, e):
-        try:
-            return self.text(e) or ""
-        except TypeError:
-            return self.text() or ""
+        if isinstance(self.text, str):
+            return self.text
+        return (self.text(e) if self.per_event else self.text()) or ""
 
     def _schedule(self, e):
         txt = self._text(e)
@@ -102,4 +102,4 @@ def tree_tooltip(tree, text_for):
         except (ValueError, IndexError):
             return ""
         return text_for(iid, key)
-    return Tooltip(tree, text)
+    return Tooltip(tree, text, per_event=True)

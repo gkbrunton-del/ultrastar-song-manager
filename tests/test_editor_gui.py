@@ -256,3 +256,55 @@ def test_replace_filler_dialog(ed):
     assert ed.replace_filler("nah", "ooh") == 1
     assert [n["text"] for n in ed.doc.notes][1] == "ooh" and ed.doc.dirty
     d.destroy()
+
+
+def test_lyrics_panel_lays_lines_out_like_the_preview_and_follows_edits(ed):
+    # "Hel" "lo" | " world" "~": two lines, the held note adds no text
+    assert ed.lyric_lines() == [[(ed.doc.notes[0]["id"], "Hel"), (ed.doc.notes[1]["id"], "lo")],
+                                [(ed.doc.notes[2]["id"], "world"), (ed.doc.notes[3]["id"], "")]]
+    assert ed.lyr.get("1.0", "end").strip() == "Hello\nworld"
+    ed.select([ed.doc.notes[1]["id"]])
+    ed.v_word.set(True)                                # "lo" starts a new word
+    ed.commit_panel()
+    assert ed.lyr.get("1.0", "end").strip() == "Hel lo\nworld"
+    ed.select([ed.doc.notes[2]["id"]])
+    ed.v_line.set(False)                               # join the two lines
+    ed.commit_panel()
+    assert ed.lyr.get("1.0", "end").strip() == "Hel lo world"
+    ed.paint_lyrics(ed.doc.to_sec(8) + 0.01, force=True)   # singing "lo"
+    rng = ed.lyr.tag_ranges("now")
+    assert ed.lyr.get(rng[0], rng[1]) == " lo"
+
+
+def test_follow_selects_the_note_being_sung(ed):
+    ed.playing = True
+    ed.follow_playback(ed.doc.to_sec(24) + 0.05)
+    assert ed.sel == {ed.doc.notes[2]["id"]} and ed.v["text"].get() == "world"
+    ed.follow.set(False)
+    ed.follow_playback(ed.doc.to_sec(0) + 0.05)
+    assert ed.sel == {ed.doc.notes[2]["id"]}
+    ed.playing = False
+
+
+def test_ctrl_pressed_during_a_move_makes_it_a_copy(ed):
+    n0 = dict(ed.doc.notes[0])
+    start = mid(rect(ed, 0))
+    ed.press(*start)
+    ed.drag(start[0] + ppb(ed) * 2, start[1])          # moving...
+    ed.drag(start[0] + ppb(ed) * 4, start[1], ctrl=True)   # ...Ctrl: now a copy
+    ed.drag(start[0] + ppb(ed) * 4, start[1], ctrl=True)
+    ed.release(start[0] + ppb(ed) * 4, start[1])
+    beats = sorted(n["beat"] for n in ed.doc.notes if n["text"] == "Hel")
+    assert len(ed.doc.notes) == 5 and beats == [n0["beat"], n0["beat"] + 4]
+    ed.undo()
+    assert len(ed.doc.notes) == 4 and ed.doc.notes[0]["beat"] == n0["beat"]
+
+
+def test_gap_to_first_note_says_what_it_did(ed):
+    ed.gap_to_first_note()
+    assert "already" in ed.info_lbl.cget("text")
+    ed.doc.move({ed.doc.notes[0]["id"], ed.doc.notes[1]["id"]}, 4)
+    ed.doc.move({n["id"] for n in ed.doc.notes}, 4)
+    ed.after_edit()
+    ed.gap_to_first_note()
+    assert "No note moved" in ed.info_lbl.cget("text") and ed.doc.notes[0]["beat"] == 0

@@ -107,6 +107,9 @@ def test_main_window_opens_scans_library_switches_theme_and_closes(
         assert nb.index(nb.select()) == 1
         opts = app.options()
         assert opts.mp3 == entry.mp3 and opts.artist == "Oasis"
+        # per-song tuning options reach the pipeline
+        assert opts.fine_notes and opts.force_align and opts.freestyle_adlibs
+        assert opts.golden_fraction == pytest.approx(0.07) and opts.max_line_words == 8
         # Dark/Light toggle restyles everything and is remembered
         before = theme.mode()
         btn = next(w for w in widgets(root) if w.winfo_class() == "TButton"

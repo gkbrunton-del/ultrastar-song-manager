@@ -55,6 +55,12 @@ def build_editor(parent, root, app):
     filled = {"path": None}
     octv = tk.IntVar(value=0)
     bpmv = tk.StringVar(value="")
+    finev = tk.BooleanVar(value=True)
+    forcev = tk.BooleanVar(value=True)
+    freestylev = tk.BooleanVar(value=True)
+    goldpct = tk.StringVar(value="7")
+    maxwords = tk.IntVar(value=8)
+    from .widgets import Tooltip
 
     outer = ttk.Frame(parent, padding=(2, 12, 2, 2))
     outer.pack(fill="both", expand=True)
@@ -104,12 +110,10 @@ def build_editor(parent, root, app):
     song_entry.bind("<FocusOut>", fill_names)      # also for a typed/pasted path
     song_entry.bind("<Return>", fill_names)
     row(1, "Lyrics Override (optional)", v["lyrics"], pick_lyrics)
-    row(2, "Artist", v["artist"])
-    row(3, "Title", v["title"])
+    for e in (row(2, "Artist", v["artist"]), row(3, "Title", v["title"])):
+        Tooltip(e, "Filled in from the song file's tags or name; edit it if "
+                "it's wrong.\nIt names the song folder and is used to look up lyrics.")
     row(4, "Output folder", v["out"], pick_out)
-    ttk.Label(song_f, text="Artist and Title are filled in from the song file; "
-              "edit them if they're wrong.", style="Sub.TLabel").grid(
-        row=5, column=1, sticky="w", pady=(2, 0))
 
     # ---- settings + options side by side
     mid = ttk.Frame(outer)
@@ -118,32 +122,84 @@ def build_editor(parent, root, app):
     set_f = ttk.LabelFrame(mid, text=" Settings ", style="Card.TLabelframe",
                            padding=(12, 4, 12, 6))
     set_f.grid(row=0, column=0, sticky="nsw", padx=(0, 10))
-    for r, (label, make) in enumerate((
-            ("Language", lambda f: ttk.Combobox(f, textvariable=lang, width=10,
-                                                values=["auto"] + list(LANGS))),
+    for r, (label, make, tip) in enumerate((
+            ("Language", lambda f: ttk.Combobox(f, textvariable=lang, width=8,
+                                                values=["auto"] + list(LANGS)),
+             "The language the song is sung in (for Whisper and syllables). "
+             "auto lets Whisper guess.\nForced alignment only works for English."),
             ("Whisper model", lambda f: ttk.Combobox(
-                f, textvariable=model, width=10,
-                values=["tiny", "base", "small", "medium", "large-v3"])),
+                f, textvariable=model, width=8,
+                values=["tiny", "base", "small", "medium", "large-v3"]),
+             "Speech recognition size. Bigger hears words better but is slower.\n"
+             "medium is the default; try large-v3 for fast, mumbled or accented songs."),
             ("Octave shift", lambda f: ttk.Spinbox(f, from_=-3, to=3,
-                                                   textvariable=octv, width=7)),
-            ("BPM (blank = auto)", lambda f: ttk.Entry(f, textvariable=bpmv, width=11)),
-            ("Fallback filler", lambda f: ttk.Entry(f, textvariable=fillword, width=11)))):
-        ttk.Label(set_f, text=label).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=2)
-        make(set_f).grid(row=r, column=1, sticky="w", pady=2)
+                                                   textvariable=octv, width=6),
+             "Moves every note up or down by whole octaves, e.g. -1 when a female "
+             "song comes out too high to sing. Doesn't change scoring."),
+            ("BPM (blank = auto)", lambda f: ttk.Entry(f, textvariable=bpmv, width=9),
+             "UltraStar beat speed. Blank = detected from the music.\nSet it to a hand "
+             "chart's BPM to compare charts beat for beat."),
+            ("Fallback filler", lambda f: ttk.Entry(f, textvariable=fillword, width=9),
+             "Syllable for wordless singing when nothing better is heard or found "
+             "in the lyrics (nah, ooh, la...)."),
+            ("Golden notes %", lambda f: ttk.Spinbox(f, from_=0, to=30, increment=1,
+                                                     textvariable=goldpct, width=6),
+             "Share of the sung beats made golden (bonus points), as phrase-final "
+             "notes.\nHand-made charts use about 7% (~13% of the points)."),
+            ("Max words per line", lambda f: ttk.Spinbox(f, from_=3, to=16,
+                                                         textvariable=maxwords, width=6),
+             "Longer lyric lines are split. Hand-made charts keep to about 8;\n"
+             "use fewer for fast songs so a line fits on screen."))):
+        lbl = ttk.Label(set_f, text=label)
+        lbl.grid(row=r % 4, column=(r // 4) * 2, sticky="w", padx=(0 if r < 4 else 14, 10),
+                 pady=2)
+        w = make(set_f)
+        w.grid(row=r % 4, column=(r // 4) * 2 + 1, sticky="w", pady=2)
+        for x in (lbl, w):
+            Tooltip(x, tip)
     opts_f = ttk.LabelFrame(mid, text=" Options ", style="Card.TLabelframe",
                             padding=(12, 4, 12, 6))
     opts_f.grid(row=0, column=1, sticky="nsew")
-    for i, (text, var) in enumerate((
-            ("Isolate vocals (Demucs, slow but better)", demucs),
-            ("Look up lyrics online (LRCLIB)", fetchv),
-            ("Use time-synced lyrics when available", syncedv),
-            ("Keep ad-libs not in the lyrics", extrasv),
-            ("Fill wordless singing (ooh, la, nah...)", fillv),
-            ("Keep (backing vocals) in lyrics", backingv),
-            ("Mark golden notes", golden),
-            ("Snap notes to the song's key", snapv))):
-        ttk.Checkbutton(opts_f, text=text, variable=var).grid(
-            row=i % 4, column=i // 4, sticky="w", padx=(0, 18), pady=2)
+    for i, (text, var, tip) in enumerate((
+            ("Isolate vocals (Demucs)", demucs,
+             "Separates the voice from the music before anything else. Much better "
+             "pitch and timing,\nand needed for filling wordless singing and forced "
+             "alignment. Slow (a few minutes on the GPU)."),
+            ("Look up lyrics online", fetchv,
+             "Fetches the lyrics from LRCLIB. Without them the words are what Whisper "
+             "hears,\nwith more mistakes. A Lyrics Override file always wins."),
+            ("Use time-synced lyrics", syncedv,
+             "Uses LRCLIB's line times. They are ignored on their own when they don't "
+             "fit the recording\n(another edit of the song). Turn off if whole lines "
+             "land early or late."),
+            ("Keep ad-libs", extrasv,
+             "Keeps sung words Whisper heard that the lyrics leave out (yeah, oh, "
+             "repeats)."),
+            ("Ad-lib lines as freestyle", freestylev,
+             "Lines made only of ad-libs become freestyle notes: shown and sung but "
+             "not scored."),
+            ("Fill wordless singing", fillv,
+             "Adds notes for sung stretches with no words (ooh, la, nah), using what "
+             "is heard there.\nNeeds Isolate vocals."),
+            ("Keep (backing vocals)", backingv,
+             "Keeps lyrics in (brackets). Hand-made charts leave backing vocals out."),
+            ("Mark golden notes", golden,
+             "Makes phrase-final notes golden (bonus points); how many is set by "
+             "Golden notes %."),
+            ("Snap notes to the key", snapv,
+             "Rounds wobbly pitches to the song's detected key. Turn off for songs "
+             "with key changes\nor many deliberate out-of-key (blue) notes."),
+            ("Fine notes (pitch steps)", finev,
+             "Splits long held syllables into their pitch steps, starts notes 50 ms "
+             "early and holds line ends,\nlike hand charts. Off = one plain note per "
+             "syllable (simpler; can suit fast songs)."),
+            ("Line timing check", forcev,
+             "Forced alignment (English, needs Isolate vocals): moves a line start "
+             "later when the words were\nplaced too early. Turn off if lines now "
+             "start late."))):
+        cb = ttk.Checkbutton(opts_f, text=text, variable=var)
+        cb.grid(row=i % 4, column=i // 4, sticky="w", padx=(0, 18), pady=2)
+        Tooltip(cb, tip)
 
     # ---- actions
     btns = ttk.Frame(outer)
@@ -262,13 +318,20 @@ def build_editor(parent, root, app):
         except ValueError:
             raise ValueError(f"UltraStar BPM must be a number (or blank), not '{bpmv.get()}'") \
                 from None
+        try:
+            gold = max(0.0, min(0.5, float(goldpct.get().replace(",", ".") or 7) / 100))
+            words = int(maxwords.get())
+        except (ValueError, tk.TclError):
+            raise ValueError("Golden notes % and Max words per line must be numbers")                 from None
         o = Options(mp3=v["mp3"].get(), out_dir=v["out"].get(), lyrics=v["lyrics"].get(),
                     title=v["title"].get(), artist=v["artist"].get(), language=lang.get(),
                     model=model.get(), use_demucs=demucs.get(), golden=golden.get(),
                     octave_shift=octv.get(), bpm=bpm,
                     fetch_lyrics=fetchv.get(), include_extras=extrasv.get(),
                     use_synced=syncedv.get(), snap_key=snapv.get(),
-                    keep_backing=backingv.get(),
+                    keep_backing=backingv.get(), fine_notes=finev.get(),
+                    force_align=forcev.get(), freestyle_adlibs=freestylev.get(),
+                    golden_fraction=gold, max_line_words=max(3, words),
                     fill_text=(fillword.get().strip() or "nah") if fillv.get() else "")
         o.mp3 = o.mp3.strip().strip('"')
         return o
@@ -690,6 +753,25 @@ def run_gui():
         downloads.update_buttons()
         return added
     app.queue_repair = queue_repair
+
+    def busy_folders():
+        """Song folders queued or being worked on (Generator queue, Song
+        Downloads repairs): the Inventory doesn't write to them meanwhile."""
+        def key(p):
+            return os.path.normcase(os.path.abspath(p))
+        out = {key(os.path.dirname(i["entry"].mp3)) for i in editor.queue["items"]
+               if i["state"] in ("waiting", "working") and i["entry"].mp3}
+        if editor.running():
+            try:
+                mp3 = editor.options().mp3      # the fields are locked while it runs
+                if mp3:
+                    out.add(key(os.path.dirname(mp3)))
+            except ValueError:
+                pass
+        out |= {key(i["repair"]) for i in downloads.items
+                if i.get("repair") and i["state"] in ("waiting", "working")}
+        return out
+    app.busy_folders = busy_folders
     search = SearchTab(tabs["ms"], app)
 
     def tab_changed(e):

@@ -1,5 +1,6 @@
 """Inventory tab, table widget and the tabbed main window pieces.
 Tk parts are skipped without a display."""
+import os
 import types
 
 import pytest
@@ -91,7 +92,7 @@ def test_inventory_scan_filter_select_and_buttons(tmp_path, root):
     root.update()
     t = inv.table
     assert [r["title"] for r in t.rows] == ["Song 2", "Champagne Supernova", "Wonderwall"]
-    assert inv.buttons["Load into Editor"].instate(["disabled"])     # nothing selected
+    assert inv.buttons["Load in Generator"].instate(["disabled"])     # nothing selected
     inv.query.set("oasis wonder")
     inv.refilter()
     assert [r["title"] for r in t.rows] == ["Wonderwall"]
@@ -107,8 +108,8 @@ def test_inventory_scan_filter_select_and_buttons(tmp_path, root):
     t._click(types.SimpleNamespace(x=80, y=y))
     assert t.selected_row()["title"] == "Song 2" and not app.loaded
     assert inv.buttons["Preview Song"].instate(["disabled"])          # no chart
-    assert not inv.buttons["Load into Editor"].instate(["disabled"])
-    inv.buttons["Load into Editor"].invoke()
+    assert not inv.buttons["Load in Generator"].instate(["disabled"])
+    inv.buttons["Load in Generator"].invoke()
     assert app.loaded[0].title == "Song 2"
     t.move(1)
     assert t.selected_row()["title"] == "Champagne Supernova"
@@ -191,7 +192,7 @@ def test_ticks_all_none_and_filter_clear(tmp_path, root):
     # click the tick box of the first row: ticks it, doesn't select it
     t._click(types.SimpleNamespace(x=15, y=t.HEAD_H + t.ROW_H // 2))
     assert len(t.checked) == 1 and t.selected is None
-    assert not inv.gen_btn.instate(["disabled"]) and inv.ticked.cget("text") == "1 ticked"
+    assert not inv.gen_btn.instate(["disabled"]) and inv.ticked.cget("text") == "1 selected"
     # filter + All ticks only what is shown; ticks survive clearing the filter
     inv.query.set("oasis")
     inv.refilter()
@@ -295,6 +296,7 @@ def test_repair_queues_missing_video_and_music(tmp_path, root, monkeypatch):
     inv.repair_checked()
     assert queued == [("A - One", ["video", "mp3"])]
     queued.clear()
+    inv.table.check_all(False)
     inv.table.select(str(tmp_path / "B - Two"))
     inv.repair()                                         # on request, even when complete
     assert queued == [("B - Two", ["video", "mp3"])]
@@ -317,3 +319,42 @@ def test_batch_delete_confirms_and_trashes_ticked_only(tmp_path, root, monkeypat
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
     inv.delete_checked()
     assert trashed == [str(b)]
+
+
+def test_one_selected_song_bar_and_busy_songs_are_protected(tmp_path, root, monkeypatch):
+    # clicking a row selects just it; Ctrl/Shift add; one-song actions need one;
+    # songs in the Generator queue can't be written to from the Inventory
+    from tkinter import messagebox, ttk
+    for n in ("A - One", "B - Two", "C - Three"):
+        song(tmp_path, n)
+    busy = set()
+    app = make_app(root, tmp_path, busy_folders=lambda: busy)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    root.update()
+    t, b = inv.table, inv.buttons
+    assert "UltraStar File Editor" not in b and "Load in Generator" in b
+    y = lambda i: t.HEAD_H + t.ROW_H * i + t.ROW_H // 2       # noqa: E731
+    t._click(types.SimpleNamespace(x=120, y=y(0), state=0))
+    assert len(t.checked) == 1 and not b["Rename..."].instate(["disabled"])
+    t._click(types.SimpleNamespace(x=120, y=y(2), state=0x1))   # Shift: range
+    assert len(t.checked) == 3 and inv.ticked.cget("text") == "3 selected"
+    assert b["Rename..."].instate(["disabled"]) and b["Load in Generator"].instate(["disabled"])
+    assert not b["Find Cover(s)"].instate(["disabled"])
+    t._click(types.SimpleNamespace(x=120, y=y(1), state=0x4))   # Ctrl: take one out
+    assert len(t.checked) == 2
+    t._click(types.SimpleNamespace(x=120, y=y(0), state=0))
+    a = str(tmp_path / "A - One")
+    busy.add(os.path.normcase(os.path.abspath(a)))
+    inv.update_buttons()
+    assert b["Rename..."].instate(["disabled"]) and b["Delete..."].instate(["disabled"])
+    assert not b["Load in Generator"].instate(["disabled"])
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    trashed = []
+    monkeypatch.setattr(library, "send_to_trash", trashed.append)
+    t.check_all(True)
+    inv.delete_any()
+    assert len(trashed) == 2 and a not in trashed
+    assert "left out" in inv.status.cget("text")
