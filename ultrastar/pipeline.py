@@ -27,7 +27,7 @@ from .gpu import DLL_DIRS
 from .lyrics import (backing_key, backing_words, fetch_lyrics, lrc_to_lines, parse_lrc,
                      parse_lyrics, read_lyrics)
 from .metadata import clean_title, collect_tags, guess_artist_title, read_tags
-from .notes import build_notes, quantize
+from .notes import MELISMA_OLD, build_notes, quantize, shape_timing
 from .pitch import KEY_NAMES, estimate_key, snap_to_key, track_pitch
 from .transcribe import transcribe, transcribe_clips
 
@@ -282,7 +282,8 @@ def generate(opts, log=print):
                     ", ".join(f"{a:.0f}-{b:.0f}s '{t}' ({how[src]})"
                               for (a, b), (t, src) in zip(regions, picks)))
         notes = build_notes(words, times, midi, voiced,
-                            opts.language, opts.octave_shift, rms=rms)
+                            opts.language, opts.octave_shift, rms=rms,
+                            melisma=None if opts.fine_notes else MELISMA_OLD)
         if fill_regions:
             k = fold_filler_pitches(notes, fill_regions)
             if k:
@@ -301,6 +302,8 @@ def generate(opts, log=print):
                     log("  key not clear enough - pitches left as measured")
         nlines = tidy_lines(notes, max_words=opts.max_line_words)
         log(f"{nlines} lyric lines (max {opts.max_line_words} words each)")
+        if opts.fine_notes:
+            shape_timing(notes)
         if opts.freestyle_adlibs and lyric_lines:
             k = mark_freestyle(notes)
             if k:

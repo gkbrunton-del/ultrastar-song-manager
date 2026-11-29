@@ -219,3 +219,33 @@ def test_line_start_found_up_to_two_seconds_into_the_word():
     w = Word("And", 2.0, 5.0, line=1)
     assert nt.refine_line_onsets([p, w], times, midi, voiced) == 1
     assert abs(w.start - 3.8) < 0.03
+
+
+def test_short_step_splits_with_new_settings_only():
+    # a 0.4 s syllable that steps up a third half way: hand charts split it
+    times, midi, voiced = track(3, [(1.0, 1.2, lambda t: 64 + 0 * t),
+                                    (1.2, 1.4, lambda t: 67 + 0 * t)])
+    w = [Word("la", 1.0, 1.4, line=0)]
+    notes = nt.build_notes(w, times, midi, voiced, "en", 0)
+    assert [(n.text, n.pitch) for n in notes] == [("la", 16), ("~", 19)]
+    old = nt.build_notes(w, times, midi, voiced, "en", 0, melisma=nt.MELISMA_OLD)
+    assert len(old) == 1
+
+
+def test_shape_timing_leads_starts_and_holds_line_ends():
+    a = Note(1.0, 1.5, 16, "one", 0)
+    b = Note(1.5, 2.0, 16, " two", 0)       # last of line 0
+    c = Note(2.6, 3.0, 16, "three", 1)      # last note of the song
+    nt.shape_timing([a, b, c])
+    assert a.t0 == pytest.approx(0.95) and b.t0 == pytest.approx(1.45)
+    assert a.t1 == pytest.approx(1.45)       # trimmed to make room for b
+    # b held 0.3 s but stops 0.15 s before line 1 starts (2.6, before its lead)
+    assert b.t1 == pytest.approx(2.3)
+    assert c.t0 == pytest.approx(2.55) and c.t1 == pytest.approx(3.3)
+
+
+def test_shape_timing_never_shortens_a_line_end():
+    a = Note(1.0, 2.0, 16, "one", 0)
+    b = Note(2.05, 2.5, 16, "two", 1)        # next line starts right away
+    nt.shape_timing([a, b])
+    assert a.t1 == pytest.approx(2.0)

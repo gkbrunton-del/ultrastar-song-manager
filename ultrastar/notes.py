@@ -130,8 +130,19 @@ def _extend_hold(p, w, times, midi, voiced, min_gap, rms=None, max_hold=1.5,
         p.end = float(times[last] + HOP_S)
 
 
-def build_notes(words, times, midi, voiced, lang, octave_shift, melisma_min=0.9,
+# Hand-made charts follow the melody inside a held syllable ("so-o-ong") and
+# start a note at its consonant.  These settings matched the 60 charts of the
+# batch evaluation best (agreement 67.9 -> 74.9 together with shape_timing).
+MELISMA = dict(min_s=0.25, frames=10, tol=1.5, min_run=8)
+MELISMA_OLD = dict(min_s=0.9, frames=24, tol=1.8, min_run=12)
+
+
+def build_notes(words, times, midi, voiced, lang, octave_shift, melisma=None,
                 rms=None):
+    """`melisma`: when a syllable is split into pitch steps (MELISMA keys;
+    None = MELISMA): at least `min_s` long with more than `frames` voiced
+    frames, split into runs of `min_run` frames within `tol` semitones."""
+    mel = {**MELISMA, **(melisma or {})}
     notes = []
     words = sorted(words, key=lambda w: w.start)
     first_in_line = {}
@@ -155,8 +166,9 @@ def build_notes(words, times, midi, voiced, lang, octave_shift, melisma_min=0.9,
             i1 = max(int(np.searchsorted(times, t1)), i0 + 1)
             frames = [(times[i], midi[i]) for i in range(i0, min(i1, len(times)))
                       if voiced[i]]
-            if t1 - t0 >= melisma_min and len(frames) > 24:
-                segs = split_pitch_segments(frames)
+            if t1 - t0 >= mel["min_s"] and len(frames) > mel["frames"]:
+                segs = split_pitch_segments(frames, tol=mel["tol"],
+                                            min_run=mel["min_run"])
                 # merge neighbours that round to the same semitone
                 merged = [segs[0]]
                 for sg in segs[1:]:
@@ -193,6 +205,25 @@ def build_notes(words, times, midi, voiced, lang, octave_shift, melisma_min=0.9,
             n.pitch = nxt
     fold_octaves(notes)
     return notes
+
+
+def shape_timing(notes, hold=0.3, lead=0.05, line_gap=0.15, min_len=0.02):
+    """Timing the way hand charts do it, on notes in seconds with final lines:
+    hold each line's last note `hold` s longer (to the breath, not to where
+    the pitch tracker loses the fading voice), stopping `line_gap` s before the
+    next line; then start every note `lead` s earlier (at the consonant, which
+    the pitch tracker doesn't see), trimming the note before it to make room."""
+    for i, n in enumerate(notes):
+        nxt = notes[i + 1] if i + 1 < len(notes) else None
+        if hold and (nxt is None or nxt.line != n.line):
+            lim = n.t1 + hold if nxt is None else min(n.t1 + hold, nxt.t0 - line_gap)
+            n.t1 = max(n.t1, lim)
+    if lead:
+        for i, n in enumerate(notes):
+            n.t0 = max(0.0, n.t0 - lead)
+            if i and notes[i - 1].t1 > n.t0:
+                prev = notes[i - 1]
+                prev.t1 = max(prev.t0 + min_len, n.t0)
 
 
 def quantize(notes, gap_s, bpm, min_len=2):

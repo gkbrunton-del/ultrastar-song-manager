@@ -31,6 +31,9 @@ def main():
     ap.add_argument("--no-golden", action="store_true")
     ap.add_argument("--no-freestyle-adlibs", action="store_true",
                     help="keep ad-lib-only lines as normal notes (default: freestyle, not scored)")
+    ap.add_argument("--coarse-notes", action="store_true",
+                    help="old note shapes: one pitch per syllable under 0.9 s, no "
+                         "earlier starts or longer line ends")
     ap.add_argument("--no-extras", action="store_true",
                     help="drop sung words that are not in the lyrics (ad-libs)")
     ap.add_argument("--no-fetch-lyrics", action="store_true",
@@ -78,6 +81,7 @@ def main():
                      fetch_lyrics=not a.no_fetch_lyrics,
                      include_extras=not a.no_extras,
                      freestyle_adlibs=not a.no_freestyle_adlibs,
+                     fine_notes=not a.coarse_notes,
                      use_synced=not a.no_synced, snap_key=not a.no_snap,
                      golden_fraction=a.golden_fraction, max_line_words=a.max_line_words,
                      keep_backing=a.keep_backing,

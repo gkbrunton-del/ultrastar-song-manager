@@ -66,6 +66,8 @@ class Options:
     snap_key: bool = True        # snap notes to the detected musical key
     force_align: bool = True     # re-time lyric words with wav2vec2 forced
                                  # alignment (needs torchaudio + vocal isolation)
+    fine_notes: bool = True      # split held syllables into pitch steps, start
+                                 # notes at the consonant, hold line ends
     fill_text: str = "nah"       # wordless singing: used when Whisper heard no
                                  # "ooh"/"la"/"yeah" there ("" = don't fill)
     extra: dict = field(default_factory=dict)

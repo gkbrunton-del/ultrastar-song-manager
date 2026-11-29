@@ -1,26 +1,26 @@
 {
  "Oasis - Champagne Supernova": {
-  "pitch_exact": 44.9,
-  "pitch_within1": 78.9,
-  "start_median": 0.006,
-  "within_015": 63.1,
-  "within_03": 82.1,
+  "pitch_exact": 41.1,
+  "pitch_within1": 80.4,
+  "start_median": -0.042,
+  "within_015": 67.0,
+  "within_03": 83.3,
   "word_recall": 95.5
  },
  "Oasis - Cigarettes & Alcohol": {
-  "pitch_exact": 33.5,
-  "pitch_within1": 63.1,
-  "start_median": 0.083,
-  "within_015": 39.7,
-  "within_03": 72.1,
+  "pitch_exact": 27.9,
+  "pitch_within1": 67.6,
+  "start_median": 0.033,
+  "within_015": 45.3,
+  "within_03": 74.3,
   "word_recall": 98.4
  },
  "Oasis - Wonderwall": {
-  "pitch_exact": 57.1,
-  "pitch_within1": 77.4,
-  "start_median": 0.051,
-  "within_015": 77.4,
-  "within_03": 95.9,
+  "pitch_exact": 50.8,
+  "pitch_within1": 80.5,
+  "start_median": 0.002,
+  "within_015": 88.7,
+  "within_03": 96.6,
   "word_recall": 98.9
  }
 }
