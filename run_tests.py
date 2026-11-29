@@ -94,9 +94,9 @@ def plan(files):
 def precommit():
     args, why = plan(staged_files())
     if args is None:
-        print(f"pre-commit: {why} - tests skipped")
+        print(f"pre-commit: {why} - tests skipped", flush=True)
         return 0
-    print(f"pre-commit: {why}")
+    print(f"pre-commit: {why}", flush=True)
     return subprocess.call([sys.executable, "-m", "pytest", "-q", "-x",
                             "-p", "no:cacheprovider", *args], cwd=HERE)
 
