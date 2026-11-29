@@ -13,7 +13,7 @@ python ultrastar_maker.py song.mp3 [options]      # CLI (python -m ultrastar ...
 python ultrastar_maker.py --edit chart.txt [--ref Good.txt]  # Chart Editor (--preview works too)
 python compare_ultrastar.py Good.txt Generated.txt
 python ultrastar_maker.py --feedback [LIBRARY]       # accuracy report from manual edits
-python run_tests.py                               # tests, ~15 s (pip install -r requirements-dev.txt)
+python run_tests.py                               # tests, about 1-2 min (pip install -r requirements-dev.txt)
 python run_tests.py full                          # + accuracy on real songs (see Testing)
 ```
 
@@ -36,8 +36,7 @@ golden notes or quantizing, also run `python run_tests.py accuracy`.
   marker `accuracy`, not in the quick run). A metric may drop at most 3 points; an
   intended trade-off is accepted with `python -m pytest -m accuracy --update-baselines`.
   Whisper's words are cached next to the vocals on the first run.
-- Git pre-commit hook: `python run_tests.py install-hook` runs the quick suite before
-  every commit.
+- Git pre-commit hook (`python run_tests.py install-hook`) runs `run_tests.py precommit`, which looks at the staged files. Only docs/bat/config changes: no tests. UI, editor, library or download code: only the test files that import the changed modules. Chart-making code (align, audio, chart, core, fill, lyrics, metadata, notes, pipeline, pitch, transcribe, gpu): quick suite + accuracy. Test setup, requirements or baselines: quick suite. The hook is a fast gate, not the full check: a session still runs `python run_tests.py` before finishing, as above. `git commit --no-verify` skips the hook once.
 
 The repo is `C:\dev\ultrastar_maker`. Output and working files go to the song library
 `C:\dev\UltraStar Songs`, beside the repo (`core.DEFAULT_OUT`; an `UltraStar Songs/` inside
