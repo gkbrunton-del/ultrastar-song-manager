@@ -109,6 +109,34 @@ def note_name(pitch):
     return f"{KEY_NAMES[midi % 12]}{midi // 12 - 1}"
 
 
+def shade(colour, f=0.45):
+    """Mix a #rrggbb colour with black (the faint border round each note)."""
+    r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+    return "#%02x%02x%02x" % tuple(int(c * (1 - f)) for c in (r, g, b))
+
+
+def matching_edges(mine, others):
+    """Smart guides: the beats where an edge being dragged lines up with an
+    edge (start or end) of another note.  mine/others: [(beat, note id)].
+    -> [(beat, my note id, other note id)]"""
+    at = {}
+    for b, nid in others:
+        at.setdefault(b, []).append(nid)
+    return [(b, mid, oid) for b, mid in mine for oid in at.get(b, ())]
+
+
+def magnet(mine, others, reach):
+    """The smallest shift (in beats, at most `reach`) that lines an edge
+    being dragged up with another note's edge; 0 when none is that close."""
+    best = 0
+    for b, _ in mine:
+        for o, _ in others:
+            dlt = o - b
+            if dlt and abs(dlt) <= reach and (not best or abs(dlt) < abs(best)):
+                best = dlt
+    return best
+
+
 def tint(colour, f=0.45):
     """Mix a #rrggbb colour with white (selected notes are drawn lighter)."""
     r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
@@ -143,6 +171,7 @@ class ChartEditor:
     LANE = TEXT_ROWS * TEXT_ROW_H + 6
     clipboard = []               # copied notes, shared by all editor windows
     EDGE = 6                     # px at each end of a note that resize it
+    MAGNET_PX = 6                # an edge this close to another note's edge snaps to it
     DRAG_PX = 3                  # movement below this is a click
 
     def __init__(self, master, path, ref_path=None):
@@ -726,10 +755,14 @@ class ChartEditor:
         c = self.GOLD if kind in "*G" else self.FREE if kind in "FR" else self.NOTE
         return tint(c) if selected else c
 
+    def border(self, kind):
+        """Faint outline so notes that touch still read as separate notes."""
+        return shade(self.fill(kind), 0.45)
+
     def paint_selection(self):
         for x0, y0, x1, y1, nid in self._rects:
             on, n = nid in self.sel, self.doc.by_id(nid)
-            self.cv.itemconfigure(f"n{nid}", outline=self.SEL if on else "",
+            self.cv.itemconfigure(f"n{nid}", outline=self.SEL if on else self.border(n["kind"]),
                                   width=2 if on else 1, fill=self.fill(n["kind"], on))
 
     # ---- mouse --------------------------------------------------------
@@ -841,9 +874,63 @@ class ChartEditor:
                 start = self.beat_at(cx) if snap > 1 else o["beat"] + db
                 start = max(self.doc.min_beat(), min(start, end - 1))
                 n["beat"], n["length"] = start, end - start
+        self.smart_guides(d, ppb, snap)
         for i in d["orig"]:
             self._place(self.doc.by_id(i))
         self.show_drag_info(self.doc.by_id(d["nid"]))
+
+    def _edges(self, d):
+        """(the dragged edges, every other note's edges) as [(beat, note id)]."""
+        moving = [self.doc.by_id(i) for i in d["orig"]]
+        if d["mode"] == "move":
+            mine = [(n["beat"], n["id"]) for n in moving] +                 [(n["beat"] + n["length"], n["id"]) for n in moving]
+        else:
+            n = self.doc.by_id(d["nid"])
+            mine = [((n["beat"] + n["length"]) if d["mode"] == "right" else n["beat"],
+                     n["id"])]
+        others = [(n["beat"], n["id"]) for n in self.doc.notes if n["id"] not in d["orig"]]
+        others += [(n["beat"] + n["length"], n["id"]) for n in self.doc.notes
+                   if n["id"] not in d["orig"]]
+        return mine, others
+
+    def smart_guides(self, d, ppb, snap):
+        """Like PowerPoint's guides: an edge dragged near another note's start
+        or end snaps to it (1-beat snap only), and a line joins edges that
+        line up, across pitches."""
+        self.cv.delete("guide")
+        mine, others = self._edges(d)
+        if snap == 1:
+            shift = magnet(mine, others, max(1, int(self.MAGNET_PX / max(ppb, 1e-6))))
+            if shift and self.MAGNET_PX >= abs(shift) * ppb:
+                if d["mode"] == "move":
+                    lo = self.doc.min_beat() - min(self.doc.by_id(i)["beat"] for i in d["orig"])
+                    shift = max(shift, lo)
+                    for i in d["orig"]:
+                        n = self.doc.by_id(i)
+                        n["beat"] += shift
+                        if n["br"] is not None:
+                            n["br"] += shift
+                else:
+                    n = self.doc.by_id(d["nid"])
+                    if d["mode"] == "right":
+                        n["length"] = max(1, n["length"] + shift)
+                    else:
+                        end = n["beat"] + n["length"]
+                        start = max(self.doc.min_beat(), min(n["beat"] + shift, end - 1))
+                        n["beat"], n["length"] = start, end - start
+                mine, others = self._edges(d)
+        d["guides"] = matching_edges(mine, others)
+        for beat, mid, oid in d["guides"]:
+            a, b = self.doc.by_id(mid), self.doc.by_id(oid)
+            x = self.doc.to_sec(beat) * self.pps
+            ys = [self.TOP + (self.pmax - n["pitch"]) * self.row_h for n in (a, b)]
+            y0, y1 = min(ys) - 4, max(ys) + self.row_h + 4
+            self.cv.create_line(x, y0, x, y1, fill=self.GUIDE, width=2, dash=(4, 2),
+                                tags="guide")
+            for y in ys:
+                self.cv.create_oval(x - 3, y + self.row_h / 2 - 3, x + 3,
+                                    y + self.row_h / 2 + 3, fill=self.GUIDE, outline="",
+                                    tags="guide")
 
     def start_copy_drag(self, d):
         """Ctrl-drag: copies of the selection (plus the grabbed note) are made
@@ -892,6 +979,7 @@ class ChartEditor:
 
     def release(self, cx, cy):
         d, self._drag = self._drag, None
+        self.cv.delete("guide")
         if not d:
             return
         if d["mode"] == "box":
@@ -1340,7 +1428,7 @@ class ChartEditor:
                                                   self.pmin, self.pmax, self.TOP):
             on = n["id"] in self.sel
             cv.create_rectangle(x0, y0, x1, y1, fill=self.fill(n["kind"], on),
-                                outline=self.SEL if on else "",
+                                outline=self.SEL if on else self.border(n["kind"]),
                                 width=2 if on else 1, tags=("note", f"n{n['id']}"))
             if n["kind"] in "RG":                  # rap: hatched so it reads apart
                 cv.create_line(x0, y1, x1, y0, fill=self.BG, tags=("note-mark",))
@@ -1355,6 +1443,7 @@ class ChartEditor:
         self.NOTE, self.GOLD, self.FREE, self.REF = p["note"], p["gold"], p["free"], p["ref"]
         self.CUR, self.CUT, self.TICK, self.MUTED = p["cursor"], p["cut"], p["tick"], p["muted"]
         self.LINE, self.SEL = p["line"], p["fg"]
+        self.GUIDE = "#ff4fd8"                    # smart guides: stands out on any note
 
     def layout_text(self):
         """Choose how lyrics are shown at this zoom: syllables when there is

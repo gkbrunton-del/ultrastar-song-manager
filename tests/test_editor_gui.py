@@ -308,3 +308,44 @@ def test_gap_to_first_note_says_what_it_did(ed):
     ed.after_edit()
     ed.gap_to_first_note()
     assert "No note moved" in ed.info_lbl.cget("text") and ed.doc.notes[0]["beat"] == 0
+
+
+def test_matching_edges_and_magnet():
+    mine, others = [(10, 1), (18, 1)], [(18, 7), (30, 8)]
+    assert preview.matching_edges(mine, others) == [(18, 1, 7)]
+    assert preview.magnet([(9, 1)], [(10, 7), (30, 8)], reach=2) == 1
+    assert preview.magnet([(9, 1)], [(30, 8)], reach=2) == 0
+
+
+def test_notes_have_a_faint_border(ed):
+    nid = ed.doc.notes[0]["id"]
+    out = ed.cv.itemcget(f"n{nid}", "outline")
+    assert out and out == ed.border(ed.doc.notes[0]["kind"]) != ed.fill(ed.doc.notes[0]["kind"])
+
+
+def test_dragging_shows_a_guide_where_edges_line_up_across_pitches(ed):
+    # move note 0 ("Hel", beats 0-8) 16 beats on: its start meets the end of
+    # "lo" (16) and its end the start of "world" (24), both on other pitches
+    ids = [n["id"] for n in ed.doc.notes]
+    start = mid(rect(ed, 0))
+    ed.press(*start)
+    ed.drag(start[0] + ppb(ed) * 8, start[1])
+    ed.drag(start[0] + ppb(ed) * 16, start[1])
+    assert {(b, o) for b, m, o in ed._drag["guides"]} == {(16, ids[1]), (24, ids[2])}
+    assert ed.cv.find_withtag("guide")
+    ed.release(start[0] + ppb(ed) * 16, start[1])
+    assert not ed.cv.find_withtag("guide")
+
+
+def test_an_edge_close_to_another_note_snaps_to_it(ed):
+    # move "world" (beat 24) to start one beat after "lo" ends (16): it snaps
+    # onto 16, like PowerPoint pulls a shape onto a guide
+    assert ppb(ed) * 1 <= ed.MAGNET_PX
+    nid = ed.doc.notes[2]["id"]
+    start = mid(rect(ed, 2))
+    ed.press(*start)
+    ed.drag(start[0] - ppb(ed) * 4, start[1])
+    ed.drag(start[0] - ppb(ed) * 7, start[1])          # would start at 17
+    assert ed.doc.by_id(nid)["beat"] == 16
+    ed.release(start[0] - ppb(ed) * 7, start[1])
+    assert ed.doc.by_id(nid)["beat"] == 16
