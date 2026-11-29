@@ -27,3 +27,6 @@ tests/baselines/accuracy_last_run.json
 tests/baselines/accuracy_charts/
 .coverage
 htmlcov/
+# batch_evaluate.py output (quotes lyric snippets)
+ultrastart_eval/
+ultrastar_eval/

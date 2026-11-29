@@ -13,6 +13,7 @@ python ultrastar_song_manager.py                  # GUI (old name ultrastar_make
 python ultrastar_song_manager.py song.mp3 [options] # CLI (python -m ultrastar ... is the same)
 python ultrastar_song_manager.py --edit chart.txt [--ref Good.txt]  # Chart Editor (--preview works too)
 python compare_ultrastar.py Good.txt Generated.txt
+python batch_evaluate.py "G:\Songs" --out C:\dev\ultrastar_eval --n 60  # overnight: current pipeline vs curated library charts
 python ultrastar_song_manager.py --feedback [LIBRARY] # accuracy report from manual edits
 python run_tests.py                               # tests, about 1-2 min (pip install -r requirements-dev.txt)
 python run_tests.py full                          # + accuracy on real songs (see Testing)
@@ -86,6 +87,7 @@ Read only the module you are changing; each file is small and self-contained.
 | `worker.py` | Runs `generate` in a separate process so the GUI never freezes; Stop kills the process tree (incl. Demucs) | `Job.start/poll/stop`, `kill_tree` |
 | `cli.py` | argparse entry point | `main` |
 | `compare.py` | Generated vs validated chart metrics | `main`, `parse`, `words` |
+| `score.py` | Fuller curated-vs-generated metrics for `batch_evaluate.py` (words found, start timing, coverage/precision, octave-free pitch, agreement); words paired by a time-aware global alignment so a chorus pairs with the nearby repeat (difflib paired wrong repeats: tens of seconds of fake timing error) | `parse`, `compare`, `match_words`, `worst_words`, `lyric_lines` |
 | `feedback.py` | Learning from manual edits: snapshot of each generated chart (`<song>/.autogen/`), library scan for charts edited since, note-by-note diff (time-aware alignment), aggregated report in `feedback/` | `save_snapshot`, `archive_if_edited`, `diff_charts`, `scan_library`, `write_report` |
 
 Dependency direction: `core` <- analysis modules (`audio`, `pitch`, `lyrics`, `align`,
@@ -99,7 +101,7 @@ Tests mirror the modules: `tests/test_lyrics.py` (lyrics + align), `test_notes.p
 `test_misc.py` (metadata, Demucs fallback, CLI, pipeline wiring), `test_preview_gui.py`
 and `test_editor_gui.py` (Tk, skipped without a display), `test_chartdoc.py` (editor model), `test_player.py` (Song Preview), `test_worker.py` (worker process, Stop), `test_fill.py`, `test_theme.py`, `test_library.py`
 (library + settings), `test_sources.py` (yt-dlp/cover/ffmpeg), `test_batch.py`, `test_inventory_gui.py`, `test_songinfo.py`, `test_feedback.py`, `test_charts.py` (chart lists, offline samples), `test_ytmatch.py` (video scoring, cache), `test_songmatch.py` (library matching), `test_search_gui.py` (Music Search tab).
-`test_pipeline_e2e.py` (whole `generate()` on a synthetic song), `test_compare.py`, `test_more_units.py` (LRCLIB, tags/covers, rename/trash, yt-dlp download, ffmpeg, Whisper), `test_main_window_gui.py` (main window + Downloads queue), `test_real_charts.py` (every library chart loads and round-trips), `test_run_tests.py` (which tests the pre-commit hook picks), `test_accuracy.py` (real songs, marker `accuracy`).
+`test_pipeline_e2e.py` (whole `generate()` on a synthetic song), `test_compare.py`, `test_score.py`, `test_batch_evaluate.py` (overnight run: fake mode end to end, library untouched, pipeline options), `test_more_units.py` (LRCLIB, tags/covers, rename/trash, yt-dlp download, ffmpeg, Whisper), `test_main_window_gui.py` (main window + Downloads queue), `test_real_charts.py` (every library chart loads and round-trips), `test_run_tests.py` (which tests the pre-commit hook picks), `test_accuracy.py` (real songs, marker `accuracy`).
 `tests/conftest.py` stubs the online year/genre lookup so tests stay offline, gives each test its own settings file and turns a missing third-party module into a skip. Patch names where they are used, e.g.
 `monkeypatch.setattr(pipeline, "transcribe", ...)`, `monkeypatch.setattr(cli, "generate", ...)`.
 
