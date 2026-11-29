@@ -138,7 +138,7 @@ def test_no_synced_ignores_lrc_timestamps(tmp_path, monkeypatch):
     class Stop(Exception):
         pass
 
-    def fake_align(lines, asr, act, end, extras, windows, log):
+    def fake_align(lines, asr, act, end, extras, windows, log, stats=None):
         got["windows"] = windows
         raise Stop
 

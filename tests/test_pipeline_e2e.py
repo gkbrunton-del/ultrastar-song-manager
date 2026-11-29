@@ -289,3 +289,24 @@ def test_damaged_mp3_that_decodes_short_is_flagged(monkeypatch):
     assert not pipeline.warn_short_decode("x.mp3", 209.5, logs.append)
     monkeypatch.setattr(pipeline, "header_duration", lambda p: None)
     assert not pipeline.warn_short_decode("x.mp3", 1.0, logs.append) and not logs
+
+
+def test_synced_lyrics_for_another_edit_fall_back_to_whisper_timing(song, monkeypatch):
+    # an LRC timed for a shorter edit (no wordless bridge, tighter gaps): its
+    # last lines' windows sit seconds before where they are sung here
+    lrc = ("[00:01.80]Hello there my friend\n[00:05.80]We sing a song\n"
+           "[00:08.50]Under the summer sky\n[00:10.50]Hello my friend\n[00:12.50]\n")
+    monkeypatch.setattr(pipeline, "fetch_lyrics", lambda a, t, d, log: {
+        "plain": LYRICS, "synced": lrc})
+    txt, logs = run(song, lyrics="", fetch_lyrics=True)
+    assert any("synced timing doesn't fit" in m for m in logs), logs
+    words = sung_words(txt)
+    assert [w["txt"] for w in words] == LYRICS.split()
+    last = [w for w in words if w["txt"] == "Hello"][-1]
+    assert abs(last["start"] - 18.0) < 0.3        # where it is sung, not at 10.5 s
+
+
+def test_synced_misfit_threshold():
+    assert pipeline.synced_misfit(68, 239)          # White Wedding, 28%
+    assert not pipeline.synced_misfit(30, 376)      # Linkin Park, 8%
+    assert not pipeline.synced_misfit(0, 0)

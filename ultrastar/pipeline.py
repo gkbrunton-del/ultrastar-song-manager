@@ -138,6 +138,15 @@ def pick_lyrics(cands, asr, opts, log=lambda m: None):
     return best[1]
 
 
+def synced_misfit(outside, heard, frac=0.15):
+    """True when so many Whisper words fall outside their synced line's window
+    that the LRC must be for another edit of the song.  On 59 hand-made charts,
+    all 9 songs above 15% placed words better without the LRC times (words
+    within 0.3 s: White Wedding 45 -> 84%, Groove Is in the Heart 6 -> 38%);
+    below it the LRC times mostly helped (Linkin Park 84% with, 56% without)."""
+    return heard > 0 and outside > frac * heard
+
+
 def header_duration(path):
     """The length the mp3's own header claims (seconds), or None."""
     try:
@@ -255,8 +264,18 @@ def generate(opts, log=print):
                 lyric_lines, windows, raw_lyrics = fetched_lines(fetched, opts, log)
         if lyric_lines:
             log("Aligning supplied lyrics to transcription...")
+            stats = {}
             words = align_lyrics(lyric_lines, asr, act, audio_end, opts.include_extras,
-                                 windows, log)
+                                 windows, log, stats=stats)
+            if windows and synced_misfit(stats.get("outside", 0), len(asr)):
+                # the synced lyrics are timed for another edit (longer intro,
+                # repeated chorus): their windows push lines into the wrong
+                # sections, so trust what Whisper heard instead
+                log(f"  synced timing doesn't fit this recording ({stats['outside']} of "
+                    f"{len(asr)} Whisper words outside their line) - aligning without it")
+                windows = None
+                words = align_lyrics(lyric_lines, asr, act, audio_end,
+                                     opts.include_extras, None, log)
             late = [w for w in words if w.start >= audio_end - 0.25]
             if late:     # lyrics of a longer version: lines pushed past the end
                 words = [w for w in words if w.start < audio_end - 0.25]

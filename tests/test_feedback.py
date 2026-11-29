@@ -186,7 +186,7 @@ def test_generate_saves_snapshot_and_archives_edits(tmp_path, monkeypatch):
         np.arange(n) * core.HOP_S, np.full(n, 60.0), np.ones(n, bool)))
     monkeypatch.setattr(pipeline, "activity_mask", lambda *a: None)
     monkeypatch.setattr(pipeline, "transcribe", lambda *a, **k: [core.Word("a", 1, 1.2)])
-    monkeypatch.setattr(pipeline, "align_lyrics", lambda *a: [core.Word("a", 1, 1.4, 0),
+    monkeypatch.setattr(pipeline, "align_lyrics", lambda *a, **k: [core.Word("a", 1, 1.4, 0),
                                                               core.Word("b", 1.5, 2, 0)])
     monkeypatch.setattr(pipeline, "build_notes", lambda words, *a, **k: [
         core.Note(w.start, w.end, 12, (" " if i else "") + w.text, 0) for i, w in enumerate(words)])
@@ -224,7 +224,7 @@ def test_generate_drops_extra_words_that_are_backing_vocals(tmp_path, monkeypatc
         np.arange(n) * core.HOP_S, np.full(n, 60.0), np.ones(n, bool)))
     monkeypatch.setattr(pipeline, "activity_mask", lambda *a: None)
     monkeypatch.setattr(pipeline, "transcribe", lambda *a, **k: [core.Word("a", 1, 1.2)])
-    monkeypatch.setattr(pipeline, "align_lyrics", lambda *a: [
+    monkeypatch.setattr(pipeline, "align_lyrics", lambda *a, **k: [
         core.Word("hello", 1, 1.4, 0), core.Word("Go", 2, 2.3, 0.5, extra=True),
         core.Word(" West,", 2.3, 2.6, 0.5, extra=True), core.Word("yeah", 3, 3.3, 0.5, extra=True),
         core.Word("there", 4, 4.5, 0)])

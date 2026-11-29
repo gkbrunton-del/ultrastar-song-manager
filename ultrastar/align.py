@@ -192,10 +192,12 @@ def _span(count):
 
 
 def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
-                 windows=None, log=None):
+                 windows=None, log=None, stats=None):
     """Give every lyric word a time.  Words Whisper heard are anchors; the rest
     are spread over the *singing* between anchors.  With `windows` (from
-    time-synced lyrics) every line is also confined to its own time window."""
+    time-synced lyrics) every line is also confined to its own time window.
+    `stats` (a dict) gets "outside": anchors dropped for falling outside their
+    line's window."""
     toks = [(li, t) for li, ln in enumerate(lyric_lines) for t in ln]
     n = len(toks)
     first_idx = {}
@@ -248,6 +250,8 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
                     dropped += 1
         if log and dropped:
             log(f"  {dropped} Whisper anchors ignored (outside their line's window)")
+        if stats is not None:
+            stats["outside"] = dropped
 
     prev_end, k = 0.0, 0
     while k < n:
