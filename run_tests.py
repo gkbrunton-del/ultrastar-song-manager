@@ -76,7 +76,7 @@ def plan(files):
         return None, "no code or test changes"
     mods = {os.path.splitext(f.split("/")[-1])[0] for f in code
             if f.startswith("ultrastar/")}
-    if "ultrastar_maker.py" in code or "compare_ultrastar.py" in code:
+    if {"ultrastar_song_manager.py", "ultrastar_maker.py", "compare_ultrastar.py"} & set(code):
         mods |= {"cli", "compare"}
     # chart code or the accuracy check itself: always quick + accuracy, even
     # when test setup or baselines change in the same commit

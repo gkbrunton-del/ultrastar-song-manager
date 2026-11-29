@@ -93,7 +93,7 @@ def test_load_ultrastar_cp1252_and_missing_bpm(tmp_path):
 
 # -------------------------------------------------------------------- CLI ---
 def run_main(monkeypatch, *argv):
-    monkeypatch.setattr(sys, "argv", ["ultrastar_maker.py", *argv])
+    monkeypatch.setattr(sys, "argv", ["ultrastar_song_manager.py", *argv])
     return cli.main()
 
 

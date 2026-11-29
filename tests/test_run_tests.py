@@ -54,3 +54,8 @@ def test_code_without_direct_tests_runs_the_quick_suite():
 
 def test_hook_runs_precommit_mode():
     assert "run_tests.py precommit" in run_tests.HOOK
+
+
+def test_entry_scripts_count_as_cli_code():
+    for script in ("ultrastar_song_manager.py", "ultrastar_maker.py"):
+        assert "tests/test_misc.py" in picked_for([script])      # tests that import cli

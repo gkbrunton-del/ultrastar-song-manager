@@ -1,4 +1,5 @@
 """Theme: remembered mode, palette, and the fallback when sv-ttk is missing."""
+import os
 import sys
 
 import pytest
@@ -41,3 +42,23 @@ def test_apply_with_and_without_sv_ttk(monkeypatch, have_sv):
         assert t.cget("background") == theme.PALETTES["dark"]["field"]
     finally:
         root.destroy()
+
+
+def test_old_settings_file_is_migrated(tmp_path):
+    old, new = tmp_path / ".ultrastar_maker.json", tmp_path / ".ultrastar_song_manager.json"
+    assert theme.migrate_settings(str(old), str(new)) is False      # nothing to copy
+    old.write_text('{"library": "C:\\dev\\UltraStar Songs"}', encoding="utf-8")
+    assert theme.migrate_settings(str(old), str(new)) is True
+    assert new.read_text(encoding="utf-8") == old.read_text(encoding="utf-8")
+    assert old.exists()                                              # old one kept
+    new.write_text('{"theme": "light"}', encoding="utf-8")
+    assert theme.migrate_settings(str(old), str(new)) is False      # never overwritten
+    assert new.read_text(encoding="utf-8") == '{"theme": "light"}'
+
+
+def test_tests_use_a_private_settings_file():
+    from ultrastar import settings
+    home = os.path.expanduser("~")
+    assert settings.SETTINGS == theme.SETTINGS
+    assert not theme.SETTINGS.startswith(os.path.join(home, ".ultrastar"))
+    assert not theme.OLD_SETTINGS.startswith(os.path.join(home, ".ultrastar"))

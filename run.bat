@@ -11,7 +11,7 @@ if not exist "%VENV%\Scripts\python.exe" (
   exit /b 1
 )
 call "%VENV%\Scripts\activate.bat"
-python ultrastar_maker.py %*
+python ultrastar_song_manager.py %*
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (
   echo.

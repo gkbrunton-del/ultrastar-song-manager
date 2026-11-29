@@ -9,11 +9,11 @@ history).
 
 ```
 run.bat [same options]                            # double-click: GUI with the venv active
-python ultrastar_maker.py                         # GUI
-python ultrastar_maker.py song.mp3 [options]      # CLI (python -m ultrastar ... is the same)
-python ultrastar_maker.py --edit chart.txt [--ref Good.txt]  # Chart Editor (--preview works too)
+python ultrastar_song_manager.py                  # GUI (old name ultrastar_maker.py still works)
+python ultrastar_song_manager.py song.mp3 [options] # CLI (python -m ultrastar ... is the same)
+python ultrastar_song_manager.py --edit chart.txt [--ref Good.txt]  # Chart Editor (--preview works too)
 python compare_ultrastar.py Good.txt Generated.txt
-python ultrastar_maker.py --feedback [LIBRARY]       # accuracy report from manual edits
+python ultrastar_song_manager.py --feedback [LIBRARY] # accuracy report from manual edits
 python run_tests.py                               # tests, about 1-2 min (pip install -r requirements-dev.txt)
 python run_tests.py full                          # + accuracy on real songs (see Testing)
 ```
@@ -28,7 +28,7 @@ golden notes or quantizing, also run `python run_tests.py accuracy`.
 
 - Missing optional modules (pygame, cv2, yt-dlp...) and no display show as SKIPPED
   with the reason (`-rs`), never as failures. Tests use a private settings file,
-  never `~/.ultrastar_maker.json`, and stay offline.
+  never `~/.ultrastar_song_manager.json`, and stay offline.
 - `tests/baselines/pipeline_synthetic.txt`: the exact chart `generate()` writes for a
   synthetic song (test_pipeline_e2e.py). If a change alters it on purpose, run
   `python -m pytest --update-baselines` and check the diff.
@@ -37,9 +37,9 @@ golden notes or quantizing, also run `python run_tests.py accuracy`.
   marker `accuracy`, not in the quick run). A metric may drop at most 3 points; an
   intended trade-off is accepted with `python -m pytest -m accuracy --update-baselines`.
   Whisper's words are cached next to the vocals on the first run.
-- Git pre-commit hook (`python run_tests.py install-hook`) runs `run_tests.py precommit`, which looks at the staged files. Only docs/bat/config changes: no tests. UI, editor, library or download code: only the test files that import the changed modules. Chart-making code (align, audio, chart, core, fill, lyrics, metadata, notes, pipeline, pitch, transcribe, gpu): quick suite + accuracy. Test setup, requirements or baselines: quick suite. The hook is a fast gate, not the full check: a session still runs `python run_tests.py` before finishing, as above. `git commit --no-verify` skips the hook once.
+- Git pre-commit hook (`python run_tests.py install-hook`) runs `run_tests.py precommit`, which looks at the staged files. Only docs/bat/config changes: no tests. UI, editor, library or download code: only the test files that import the changed modules. Chart-making code (align, audio, chart, core, fill, lyrics, metadata, notes, pipeline, pitch, transcribe, gpu), `tests/test_accuracy.py` or `tests/baselines/accuracy.json`: quick suite + accuracy, always. Other test setup, requirements or baselines: quick suite. The hook is a fast gate, not the full check: a session still runs `python run_tests.py` before finishing, as above. `git commit --no-verify` skips the hook once.
 
-The repo is `C:\dev\ultrastar_maker`. Output and working files go to the song library
+The repo is `C:\dev\ultrastar_song_manager`. Output and working files go to the song library
 `C:\dev\UltraStar Songs`, beside the repo (`core.DEFAULT_OUT`; an `UltraStar Songs/` inside
 the repo wins if present). That folder holds copyrighted songs, videos and lyrics: never
 commit it (.gitignore).
@@ -65,7 +65,7 @@ Read only the module you are changing; each file is small and self-contained.
 | `player.py` | Song Preview: view-only karaoke player; folder video (OpenCV + Pillow, `#VIDEO`/`#VIDEOGAP`) synced to the mp3 (pygame), note bars that fill as sung, current/next lyric line | `SongPreview`, `show_song_preview`, `find_media`, `layout_bars` |
 | `chartdoc.py` | Editable chart for the editor: notes in beats, edits, undo/redo, line breaks, save keeping header lines + a one-off `<file>.bak` of the original | `ChartDoc`, `backup_path`, `KINDS` |
 | `fill.py` | Wordless singing missing from the lyrics ("nah nah"): finds sung, word-free stretches in the isolated vocal and adds one word per note. The syllable is chosen by `choose_vocable`: a second Whisper pass on just that stretch with no lyric prompt (`transcribe.transcribe_clips`), then vocables the main pass heard there, then "na na"/"ooh" lines in the lyrics (near in time if timed), then the song's most-heard vocable, and only then the fallback filler (default nah). Only with Demucs | `find_wordless_singing`, `choose_vocable`, `lyric_vocables`, `filler_words` |
-| `theme.py` | Look and feel: sv-ttk dark/light (fallback 'clam'), colours for the log and preview canvas, dark Windows title bar, remembered mode in ~/.ultrastar_maker.json | `apply`, `palette`, `style_text` |
+| `theme.py` | Look and feel: sv-ttk dark/light (fallback 'clam'), colours for the log and preview canvas, dark Windows title bar, remembered mode in ~/.ultrastar_song_manager.json (copied once from the old ~/.ultrastar_maker.json by `migrate_settings`) | `apply`, `palette`, `style_text` |
 | `gui.py` | Tk main window: library folder bar (remembered) + three tabs, UltraStar Inventory / UltraStar Generator / Song Downloads. `build_editor` is the Generator tab (locks controls while a run is going; Stop button; one "UltraStar File Editor" button, enabled once the chart exists where a run would write it) | `run_gui`, `build_editor`, `expected_chart` (mirrors pipeline naming) |
 | `inventory_tab.py` | Inventory tab: library table with a tick-box column (All/None, header box), live filter as you type (× clears) + "missing" filter. "Ticked songs" bar: Generate (one after another via `generation_finished`), Find Covers, Fill Year/Genre, Accuracy Report, Delete act only on ticked rows. "Selected song" bar + right-click act on the highlighted row. Generate/Rename/Delete ask first; cover picker dialog | `InventoryTab`, `matches`, `CoverDialog`, `ask_artist_title` |
 | `table.py` | Canvas table for the inventory (per-cell green tick / red cross, "select" tick-box column in `Table.checked`, sort by header, virtual rows) | `Table`, `Column`, `sort_key` |
@@ -76,7 +76,7 @@ Read only the module you are changing; each file is small and self-contained.
 | `sources/audio_extract.py` | ffmpeg (system first, then imageio-ffmpeg): MP3 320k with tags, silent video (copy H.264, else re-encode) | `find_ffmpeg`, `extract_mp3`, `silent_video` |
 | `sources/cover.py` | Covers: iTunes Search, then MusicBrainz + Cover Art Archive; JPEG conversion, square crop for thumbnails | `search_covers`, `save_cover`, `auto_cover` |
 | `sources/songinfo.py` | Year and genre online: iTunes (genre, dates) + MusicBrainz first-release date (original year, not the remaster) | `lookup` |
-| `settings.py` | Remembered settings (library folder) in ~/.ultrastar_maker.json | `get`, `put` |
+| `settings.py` | Remembered settings (library folder) in ~/.ultrastar_song_manager.json | `get`, `put` |
 | `worker.py` | Runs `generate` in a separate process so the GUI never freezes; Stop kills the process tree (incl. Demucs) | `Job.start/poll/stop`, `kill_tree` |
 | `cli.py` | argparse entry point | `main` |
 | `compare.py` | Generated vs validated chart metrics | `main`, `parse`, `words` |
@@ -124,7 +124,7 @@ Every generation keeps the chart as generated in `<song>/.autogen/<Artist - Titl
 with `.autogen.json` (settings, time, sha256); an edited chart that gets regenerated is kept
 in `.autogen/history/<time>/` first. Hand edits in the Chart Editor are therefore measurable.
 
-1. Refresh the report: `python ultrastar_maker.py --feedback` (or Inventory tab >
+1. Refresh the report: `python ultrastar_song_manager.py --feedback` (or Inventory tab >
    "Accuracy Report"). It writes `feedback/latest.md` (summary) and `feedback/latest.json`
    (every changed note with auto/edited beat, length, pitch, time), plus dated copies in
    `feedback/reports/` to compare before/after a change.

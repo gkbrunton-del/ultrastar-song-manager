@@ -1,5 +1,7 @@
 # UltraStar Maker: handoff to Claude Code
 
+> Renamed to **UltraStar Song Manager** (2026-11-28): folder `C:\dev\ultrastar_song_manager`, entry script `ultrastar_song_manager.py` (old `ultrastar_maker.py` kept as a shim), settings `~/.ultrastar_song_manager.json` (migrated from `~/.ultrastar_maker.json`). History below keeps the old names.
+
 (The app is now called UltraStar Song Manager; this document predates the rename.)
 
 Read this first. It records what exists, what was learned, what is verified, and what is left.
@@ -28,7 +30,7 @@ MP3s out of git (copyright).
 
 ## 3. User environment
 
-- Windows 10, **Python 3.11 (64-bit)**, venv at `C:\Users\Gordon\venv`. The project lives in `C:\dev\ultrastar_maker` (run `C:\dev\ultrastar_maker\ultrastar_maker.py`); the song library is `C:\dev\UltraStar Songs`, beside it.
+- Windows 10, **Python 3.11 (64-bit)**, venv at `C:\Users\Gordon\venv`. The project lives in `C:\dev\ultrastar_song_manager` (run `C:\dev\ultrastar_song_manager\ultrastar_song_manager.py` or `run.bat`); the song library is `C:\dev\UltraStar Songs`, beside it.
 - Run from an *activated venv* (earlier problems came from pip installing into the system Python).
 - **GPU: GTX 1060 3 GB (Pascal), driver 560.94, CUDA 12.6.** Constraints:
   - Whisper (faster-whisper / ctranslate2 4.9.1) needs `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12==9.*` in the venv.

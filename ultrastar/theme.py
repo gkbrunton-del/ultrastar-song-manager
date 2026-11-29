@@ -3,13 +3,31 @@
 Uses the Sun Valley ttk theme (`sv-ttk`, a small pure-Python package that
 gives Tk a modern Windows 11 look) when it is installed, and falls back to a
 hand-styled 'clam' theme otherwise, so the app still runs without it.
-The chosen mode (dark/light) is remembered in ~/.ultrastar_maker.json.
+The chosen mode (dark/light) is remembered in ~/.ultrastar_song_manager.json.
 """
 import json
 import os
+import shutil
 import sys
 
-SETTINGS = os.path.join(os.path.expanduser("~"), ".ultrastar_maker.json")
+SETTINGS = os.path.join(os.path.expanduser("~"), ".ultrastar_song_manager.json")
+# the file's name before the rename to UltraStar Song Manager
+OLD_SETTINGS = os.path.join(os.path.expanduser("~"), ".ultrastar_maker.json")
+
+
+def migrate_settings(old=OLD_SETTINGS, new=SETTINGS):
+    """Copy the old settings file to the new name once (the old one stays).
+    Never overwrites an existing new file. True if it copied."""
+    if os.path.exists(new) or not os.path.isfile(old):
+        return False
+    shutil.copyfile(old, new)
+    return True
+
+
+try:
+    migrate_settings()
+except OSError:
+    pass
 
 # colours for things ttk doesn't style: the log box and the preview canvas
 PALETTES = {

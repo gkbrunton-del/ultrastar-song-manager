@@ -1,4 +1,4 @@
-"""Small remembered settings (library folder, ...) in ~/.ultrastar_maker.json,
+"""Small remembered settings (library folder, ...) in ~/.ultrastar_song_manager.json,
 the same file theme.py keeps the dark/light mode in."""
 import json
 import os

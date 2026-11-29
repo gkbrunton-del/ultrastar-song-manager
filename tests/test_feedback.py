@@ -162,7 +162,7 @@ def test_cli_feedback(monkeypatch, tmp_path):
     monkeypatch.setattr(feedback, "main", lambda argv=None: got.append(argv))
     monkeypatch.setattr(cli, "generate", lambda *a, **k: pytest.fail("must not generate"))
     for argv in (["--feedback"], ["--feedback", str(tmp_path)]):
-        monkeypatch.setattr(sys, "argv", ["ultrastar_maker.py", *argv])
+        monkeypatch.setattr(sys, "argv", ["ultrastar_song_manager.py", *argv])
         cli.main()
     assert got == [[], [str(tmp_path)]]
 

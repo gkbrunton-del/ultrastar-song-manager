@@ -24,7 +24,7 @@
    and feedback/latest.md (most common error patterns, worst examples with
    timestamps), plus dated copies in feedback/reports/.
 
-    python ultrastar_maker.py --feedback [LIBRARY]
+    python ultrastar_song_manager.py --feedback [LIBRARY]
     python -m ultrastar.feedback [LIBRARY]
 
 No Tk, no heavy imports."""

@@ -157,7 +157,7 @@ def test_write_txt_header_order(tmp_path):
 
 # ------------------------------------------------------ default folders ---
 def test_default_output_is_ultrastar_songs_next_to_script():
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # e.g. C:\\dev\\ultrastar_maker
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # e.g. C:\\dev\\ultrastar_song_manager
     assert os.path.samefile(core.ROOT, repo)
     # "UltraStar Songs" in the repo folder, else beside it (C:\dev\UltraStar Songs)
     assert core._SONGS == [os.path.join(core.ROOT, "UltraStar Songs"),

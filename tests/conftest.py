@@ -1,7 +1,7 @@
 """Shared test setup.
 
 - Keeps the run offline: generate() looks up year/genre online.
-- Keeps the user's real ~/.ultrastar_maker.json (library folder, dark/light
+- Keeps the user's real ~/.ultrastar_song_manager.json (library folder, dark/light
   mode) untouched: every test gets its own settings file.
 - A test that needs a library this machine doesn't have (pygame, cv2, mutagen,
   soundfile, librosa, ...) is reported as SKIPPED with the module name instead
@@ -32,8 +32,10 @@ def _no_online_year_genre(monkeypatch):
 @pytest.fixture(autouse=True)
 def _private_settings_file(tmp_path_factory, monkeypatch):
     from ultrastar import settings, theme
-    p = str(tmp_path_factory.mktemp("settings") / "ultrastar_maker.json")
+    d = tmp_path_factory.mktemp("settings")
+    p = str(d / "ultrastar_song_manager.json")
     monkeypatch.setattr(theme, "SETTINGS", p)
+    monkeypatch.setattr(theme, "OLD_SETTINGS", str(d / "ultrastar_maker.json"))
     monkeypatch.setattr(settings, "SETTINGS", p)
 
 

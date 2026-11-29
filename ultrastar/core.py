@@ -8,10 +8,10 @@ HOP = 160           # 10 ms pitch frames
 HOP_S = HOP / SR
 BEAT_NUM = 15.0     # UltraStar: seconds per beat = 15 / BPM  (NOT 60 / BPM)
 PITCH_BASE = 48     # UltraStar tone 0 = MIDI 48 (verified against reference songs)
-# ROOT: the repository folder that holds this package (e.g. C:\\dev\\ultrastar_maker)
+# ROOT: the repository folder that holds this package (e.g. C:\\dev\\ultrastar_song_manager)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # song library: "UltraStar Songs" in the repo folder, else next to it
-# (C:\dev\UltraStar Songs beside C:\dev\ultrastar_maker)
+# (C:\dev\UltraStar Songs beside C:\dev\ultrastar_song_manager)
 _SONGS = [os.path.join(ROOT, "UltraStar Songs"),
           os.path.join(os.path.dirname(ROOT), "UltraStar Songs")]
 DEFAULT_OUT = next((p for p in _SONGS if os.path.isdir(p)), _SONGS[1])
