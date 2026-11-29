@@ -130,6 +130,7 @@ HELP = ("Click a note to select (Ctrl/Shift adds). Drag a note to move it; "
         "Tab  next note   P  play from note\n"
         "Ctrl+C / Ctrl+X / Ctrl+V  copy/cut/paste (at play cursor)\n"
         "Ctrl+D  duplicate after selection\n"
+        "Ctrl+H  replace a filler word (nah -> ooh) everywhere\n"
         "Ctrl+Z / Ctrl+Y  undo/redo   Ctrl+S  save")
 
 
@@ -204,6 +205,7 @@ class ChartEditor:
         self.del_btn = button(bar, "Delete", self.delete_selected)
         self.split_btn = button(bar, "Split", self.split_selected)
         self.merge_btn = button(bar, "Merge", self.merge_selected)
+        button(bar, "Replace filler...", self.replace_dialog)
         ttk.Label(bar, text="Snap", style="Sub.TLabel").pack(side="left", padx=(6, 4))
         self.snap = tk.StringVar(value="1 beat")
         ttk.Combobox(bar, textvariable=self.snap, values=list(SNAPS), width=7,
@@ -454,6 +456,7 @@ class ChartEditor:
         m.add_command(label="Cut    Ctrl+X", command=self.cut_selected)
         m.add_command(label="Paste at play cursor    Ctrl+V", command=self.paste_at_cursor)
         m.add_command(label="Duplicate    Ctrl+D", command=self.duplicate_selected)
+        m.add_command(label="Replace filler...    Ctrl+H", command=self.replace_dialog)
         m.add_separator()
         m.add_command(label="Add note here", command=lambda: self.add_at(*self._menu_xy))
         m.add_command(label="Delete    Del", command=self.delete_selected)
@@ -488,6 +491,7 @@ class ChartEditor:
         b("<Control-x>", self.cut_selected)
         b("<Control-v>", self.paste_at_cursor)
         b("<Control-d>", self.duplicate_selected)
+        self.win.bind("<Control-h>", lambda e: (self.replace_dialog(), "break")[1])
         for key, kind in KIND_KEYS.items():
             b(key, lambda kind=kind: self.set_kind(kind))
             b(key.upper(), lambda kind=kind: self.set_kind(kind))
@@ -809,6 +813,80 @@ class ChartEditor:
             self.sel = set(self.doc.duplicate(self.sel))
             self.after_edit()
             self.scroll_to(self.doc.to_sec(self.doc.by_id(self.sel_list()[0])["beat"]))
+
+    def replace_filler(self, word, new, selected_only=False):
+        """Replace a filler syllable ('nah' -> 'ooh') on every matching note."""
+        if not self.editable():
+            return 0
+        k = self.doc.replace_text(word, new, self.sel if selected_only else None)
+        if k:
+            self.after_edit()
+        self.info_lbl.config(text=f"replaced {k} \u00d7 '{word.strip()}' with "
+                                  f"'{new.strip()}'" if k else f"no '{word.strip()}' notes found")
+        return k
+
+    def common_fillers(self):
+        """Most used one-syllable words in the chart, as suggestions."""
+        from collections import Counter
+        from .chartdoc import _bare
+        c = Counter(_bare(n["text"]) for n in self.doc.notes
+                    if n["text"].strip() not in ("~", "-") and _bare(n["text"]))
+        fill = ("nah", "na", "la", "ooh", "oh", "ah", "yeah", "hey", "whoa", "mm", "da", "doo")
+        return [w for w, _ in c.most_common() if w in fill] or [w for w, _ in c.most_common(5)]
+
+    def replace_dialog(self):
+        """Small dialog: Replace [nah] with [ooh]  (all notes / selected)."""
+        if not self.editable():
+            return
+        self.commit_panel()
+        tk, ttk = self.tk, self.ttk
+        d = tk.Toplevel(self.win)
+        d.title("Replace filler")
+        d.transient(self.win)
+        d.resizable(False, False)
+        self.theme.dark_title_bar(d, self.theme.mode() == "dark")
+        f = ttk.Frame(d, padding=14)
+        f.pack(fill="both", expand=True)
+        sugg = self.common_fillers()
+        find = tk.StringVar(value=sugg[0] if sugg else "nah")
+        new = tk.StringVar(value="ooh")
+        only = tk.BooleanVar(value=False)
+        ttk.Label(f, text="Replace").grid(row=0, column=0, sticky="w", pady=3)
+        fb = ttk.Combobox(f, textvariable=find, values=sugg, width=14)
+        fb.grid(row=0, column=1, sticky="we", pady=3, padx=(8, 0))
+        ttk.Label(f, text="with").grid(row=1, column=0, sticky="w", pady=3)
+        nb = ttk.Entry(f, textvariable=new, width=16)
+        nb.grid(row=1, column=1, sticky="we", pady=3, padx=(8, 0))
+        cnt = ttk.Label(f, text="", style="Sub.TLabel")
+        cnt.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        oc = ttk.Checkbutton(f, text="Selected notes only", variable=only)
+        oc.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        if not self.sel:
+            oc.state(["disabled"])
+
+        def count(*_):
+            k = len(self.doc.find_text(find.get(), self.sel if only.get() else None))
+            cnt.config(text=f"{k} matching note{'s' if k != 1 else ''}")
+        for var in (find, only):
+            var.trace_add("write", count)
+        count()
+
+        def go(*_):
+            if self.replace_filler(find.get(), new.get(), only.get()):
+                d.destroy()
+            else:
+                count()
+        btns = ttk.Frame(f)
+        btns.grid(row=4, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        ttk.Button(btns, text="Cancel", command=d.destroy).pack(side="right")
+        ttk.Button(btns, text="Replace all", style="Accent.TButton",
+                   command=go).pack(side="right", padx=(0, 8))
+        d.bind("<Return>", go)
+        d.bind("<Escape>", lambda e: d.destroy())
+        nb.focus_set()
+        nb.select_range(0, "end")
+        self._replace_win = d
+        return d
 
     def delete_selected(self):
         if self.editable() and self.doc.delete(self.sel):

@@ -20,6 +20,13 @@ def backup_path(path):
     return path + ".bak"
 
 
+PUNCT = ",.!?;:\"'…"
+
+
+def _bare(text):
+    return text.strip().strip("~").rstrip(PUNCT).strip().lower()
+
+
 class ChartDoc:
     """Notes are dicts: id, kind, beat, length, pitch, text, br.
     br is None, or the beat of the line break ('- beat') right before the note."""
@@ -446,6 +453,34 @@ class ChartDoc:
         """Throw away everything since the last checkpoint (and the checkpoint)."""
         if self._undo:
             self.notes, self.header = self._undo.pop()
+
+    def find_text(self, word, ids=None):
+        """Notes whose syllable is `word` (any case; spaces, '~' sustain
+        marks and trailing punctuation ignored). -> [note, ...]"""
+        key = _bare(word)
+        if not key:
+            return []
+        return [n for n in self.notes
+                if (ids is None or n["id"] in ids) and _bare(n["text"]) == key]
+
+    def replace_text(self, word, new, ids=None):
+        """Replace the syllable `word` with `new` on every matching note (or
+        only those in `ids`), keeping each note's leading space, trailing
+        punctuation and capital first letter. One undo step. -> count."""
+        hits = self.find_text(word, ids)
+        new = new.strip()
+        if not hits or not new:
+            return 0
+        self.checkpoint()
+        for n in hits:
+            t = n["text"]
+            lead = t[:len(t) - len(t.lstrip())]
+            core = t.strip()
+            tail = core[len(core.rstrip(PUNCT)):]
+            core = core[:len(core) - len(tail)]
+            rep = new[0].upper() + new[1:] if core[:1].isupper() else new
+            n["text"] = lead + rep + tail
+        return len(hits)
 
     def set_gap(self, gap_ms):
         gap_ms = round(float(gap_ms), 3)

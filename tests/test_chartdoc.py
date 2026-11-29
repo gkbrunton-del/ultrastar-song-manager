@@ -217,3 +217,19 @@ def test_gap_to_first_note(doc):
 def test_gap_written_without_rounding(doc):
     doc.set_gap(123456.7)
     assert "#GAP:123456.7" in doc.lines_out()
+
+
+def test_replace_filler_text(tmp_path):
+    p = tmp_path / "f.txt"
+    p.write_text("#TITLE:T\n#BPM:300\n#GAP:0\n: 0 2 1 Nah\n: 2 2 1  nah,\n: 4 2 1 ~\n"
+                 ": 6 2 1  nah!\n: 8 2 1  banana\n- 10\n: 12 2 1 na\n: 14 2 1 h\nE\n",
+                 encoding="utf-8")
+    d = ChartDoc(str(p))
+    assert len(d.find_text(" NAH ")) == 3
+    assert d.replace_text("nah", "ooh") == 3
+    assert [n["text"] for n in d.notes] == ["Ooh", " ooh,", "~", " ooh!", " banana", "na", "h"]
+    d.undo()                                           # one undo step
+    assert d.notes[0]["text"] == "Nah"
+    only = {d.notes[1]["id"]}
+    assert d.replace_text("nah", "la", ids=only) == 1 and d.notes[0]["text"] == "Nah"
+    assert d.replace_text("xyz", "la") == 0 and d.replace_text("nah", "  ") == 0

@@ -246,3 +246,13 @@ def test_drag_left_edge_before_song_start_moves_gap(ed):
     assert ed.doc.notes[0]["beat"] == 0 and ed.doc.notes[0]["length"] == 12
     assert [ed.doc.to_sec(n["beat"]) for n in ed.doc.notes[1:]] == pytest.approx(others)
     assert ed.v_gap.get() == "800"
+
+
+def test_replace_filler_dialog(ed):
+    ed.doc.replace_text("lo", "nah")
+    ed.after_edit()
+    d = ed.replace_dialog()
+    assert "nah" in ed.common_fillers()
+    assert ed.replace_filler("nah", "ooh") == 1
+    assert [n["text"] for n in ed.doc.notes][1] == "ooh" and ed.doc.dirty
+    d.destroy()
