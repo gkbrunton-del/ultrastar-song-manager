@@ -146,3 +146,37 @@ def test_transcribe_clips_failure_is_not_fatal(monkeypatch):
     assert tr.transcribe_clips(np.zeros(16000 * 5), 16000, [(1.0, 2.0)], Options(mp3="x.mp3"),
                                logs.append) == []
     assert any("failed" in m for m in logs)
+
+
+def test_wordless_passage_far_above_the_lead_is_not_filled():
+    """Hand edits deleted nearly every filler passage pitched well above the
+    lead (backing vocals / guitar): more than MAX_ABOVE_LEAD over the median."""
+    from ultrastar.core import HOP_S, Word
+    from ultrastar.fill import find_wordless_singing
+    n = int(40 / HOP_S)
+    act = np.ones(n, bool)
+    voiced = np.zeros(n, bool)
+    midi = np.full(n, np.nan)
+    words = [Word("a", 1, 9), Word("b", 30, 38)]
+    for s, e in ((1, 9), (30, 38)):                # the lead: around MIDI 60
+        voiced[int(s / HOP_S):int(e / HOP_S)] = True
+        midi[int(s / HOP_S):int(e / HOP_S)] = 60
+    voiced[int(12 / HOP_S):int(16 / HOP_S)] = True     # wordless, 4 st above
+    midi[int(12 / HOP_S):int(16 / HOP_S)] = 64
+    voiced[int(20 / HOP_S):int(25 / HOP_S)] = True     # wordless, an octave above
+    midi[int(20 / HOP_S):int(25 / HOP_S)] = 72
+    got = find_wordless_singing(words, voiced, act, midi)
+    assert len(got) == 1 and 11 < got[0][0] < 13
+    assert len(find_wordless_singing(words, voiced, act, midi, max_above=None)) == 2
+
+
+def test_filler_notes_fold_into_the_leads_range():
+    from ultrastar.core import Note
+    from ultrastar.fill import fold_filler_pitches
+    lead = [Note(t, t + 0.5, 12, "la", 0) for t in range(10)]
+    fill = [Note(20, 20.5, 23, "nah", 1, pf=23.2), Note(21, 21.5, 16, "nah", 1),
+            Note(22, 22.5, -5, "nah", 1)]
+    assert fold_filler_pitches(lead + fill, [(19.5, 23)]) == 2
+    assert [n.pitch for n in fill] == [11, 16, 7] and abs(fill[0].pf - 11.2) < 1e-9
+    assert all(n.pitch == 12 for n in lead)
+    assert fold_filler_pitches(lead, []) == 0

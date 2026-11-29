@@ -203,3 +203,37 @@ def test_generate_saves_snapshot_and_archives_edits(tmp_path, monkeypatch):
     pipeline.generate(core.Options(**o), log=lambda m: None)
     hist = os.path.join(os.path.dirname(snap), "history")
     assert len(os.listdir(hist)) == 1
+
+
+def test_generate_drops_extra_words_that_are_backing_vocals(tmp_path, monkeypatch):
+    """Whisper hears "(Go West)" backing vocals; with backing left out of the
+    lyrics they must not come back as extra sung words."""
+    import types
+
+    import numpy as np
+    mp3 = tmp_path / "A - T.mp3"
+    mp3.write_bytes(b"x")
+    lyr = tmp_path / "l.txt"
+    lyr.write_text("hello there\n(Go West)\n(Go West)\nhello again\n", encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "librosa", types.SimpleNamespace(
+        load=lambda *a, **k: (np.zeros(core.SR * 10), core.SR)))
+    n = 1000
+    monkeypatch.setattr(pipeline, "read_tags", lambda p: {})
+    monkeypatch.setattr(pipeline, "estimate_bpm", lambda *a: 300.0)
+    monkeypatch.setattr(pipeline, "track_pitch", lambda y, log: (
+        np.arange(n) * core.HOP_S, np.full(n, 60.0), np.ones(n, bool)))
+    monkeypatch.setattr(pipeline, "activity_mask", lambda *a: None)
+    monkeypatch.setattr(pipeline, "transcribe", lambda *a, **k: [core.Word("a", 1, 1.2)])
+    monkeypatch.setattr(pipeline, "align_lyrics", lambda *a: [
+        core.Word("hello", 1, 1.4, 0), core.Word("Go", 2, 2.3, 0.5, extra=True),
+        core.Word(" West,", 2.3, 2.6, 0.5, extra=True), core.Word("yeah", 3, 3.3, 0.5, extra=True),
+        core.Word("there", 4, 4.5, 0)])
+    monkeypatch.setattr(pipeline, "build_notes", lambda words, *a, **k: [
+        core.Note(w.start, w.end, 12, " " + w.text.strip(), 0) for w in words])
+    monkeypatch.setattr(pipeline, "collect_tags", lambda *a: {})
+    o = dict(mp3=str(mp3), lyrics=str(lyr), use_demucs=False, out_dir=str(tmp_path / "lib"),
+             snap_key=False, golden=False, artist="A", title="T")
+    txt = open(pipeline.generate(core.Options(**o), log=lambda m: None)).read()
+    assert "hello" in txt and "yeah" in txt and "West" not in txt and " Go" not in txt
+    txt = open(pipeline.generate(core.Options(keep_backing=True, **o), log=lambda m: None)).read()
+    assert "West" in txt

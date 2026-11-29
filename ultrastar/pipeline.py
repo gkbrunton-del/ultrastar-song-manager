@@ -21,9 +21,11 @@ from .align import active_frac, align_lyrics, assign_lines
 from .audio import activity_mask, estimate_bpm, frame_rms, separate_vocals
 from .chart import mark_golden, tidy_lines, write_txt
 from .core import LANGS, SR
-from .fill import choose_vocable, filler_words, find_wordless_singing, lyric_vocables
+from .fill import (choose_vocable, filler_words, find_wordless_singing, fold_filler_pitches,
+                   lyric_vocables)
 from .gpu import DLL_DIRS
-from .lyrics import fetch_lyrics, lrc_to_lines, parse_lrc, parse_lyrics, read_lyrics
+from .lyrics import (backing_key, backing_words, fetch_lyrics, lrc_to_lines, parse_lrc,
+                     parse_lyrics, read_lyrics)
 from .metadata import clean_title, collect_tags, guess_artist_title, read_tags
 from .notes import build_notes, quantize
 from .pitch import KEY_NAMES, estimate_key, snap_to_key, track_pitch
@@ -196,11 +198,20 @@ def generate(opts, log=print):
             log("Aligning supplied lyrics to transcription...")
             words = align_lyrics(lyric_lines, asr, act, audio_end, opts.include_extras,
                                  windows, log)
+            if not opts.keep_backing:
+                backing = backing_words(raw_lyrics)
+                if backing:
+                    n0 = len(words)
+                    words = [w for w in words if not (w.extra and backing_key(w.text) in backing)]
+                    if n0 - len(words):
+                        log(f"  dropped {n0 - len(words)} extra words that are backing vocals "
+                            f"in the lyrics ({', '.join(sorted(backing))})")
             log(f"  {sum(1 for w in words if w.extra)} extra sung words kept (not in lyrics)")
         else:
             words = [w for w in asr if active_frac(act, w.start, w.end) >= 0.25]
             log(f"  dropped {len(asr) - len(words)} words heard where nobody is singing")
             assign_lines(words)
+        fill_regions = []
         if opts.fill_text and isolated and act is not None:
             # without vocal isolation the guitar would be "sung" too
             regions = find_wordless_singing(words, voiced, act, midi)
@@ -215,6 +226,7 @@ def generate(opts, log=print):
                 fill = filler_words(regions, voiced, act, opts.fill_text, texts=texts,
                                     rms=rms)
                 words = sorted(words + fill, key=lambda w: w.start)
+                fill_regions = regions
                 how = {"heard": "heard", "lyrics": "from lyrics",
                        "song": "heard elsewhere", "default": "fallback"}
                 log(f"Filled {len(regions)} wordless sung passage(s) with "
@@ -223,6 +235,10 @@ def generate(opts, log=print):
                               for (a, b), (t, src) in zip(regions, picks)))
         notes = build_notes(words, times, midi, voiced,
                             opts.language, opts.octave_shift, rms=rms)
+        if fill_regions:
+            k = fold_filler_pitches(notes, fill_regions)
+            if k:
+                log(f"  moved {k} filler notes by octaves into the lead's range")
         if opts.snap_key:
             key = estimate_key(midi, voiced, act)
             if key is None:

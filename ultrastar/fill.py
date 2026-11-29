@@ -23,8 +23,14 @@ def _runs(mask):
     return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
 
 
+MAX_ABOVE_LEAD = 7.0      # semitones: wordless passages pitched higher than the
+                          # lead's median by more than this are backing/guitar
+                          # (63% of filler notes were deleted by hand, nearly all
+                          # of them an octave above the lead; feedback report)
+
+
 def find_wordless_singing(words, voiced, act, midi=None, min_len=2.0, pad=0.4,
-                          bridge=0.5):
+                          bridge=0.5, max_above=MAX_ABOVE_LEAD):
     """Sung stretches with no words: [(start_s, end_s)].
 
     A stretch counts when, after joining voiced bits less than `bridge`
@@ -33,7 +39,9 @@ def find_wordless_singing(words, voiced, act, midi=None, min_len=2.0, pad=0.4,
     lyrics (not in an instrumental intro/outro after the last line), and (if
     `midi` is given) its pitch is within an octave of the range the words were
     sung in (backing "nah"s are often an octave off the lead; pYIN also slips
-    octaves, so only pitches far outside that are taken as instruments)."""
+    octaves, so only pitches far outside that are taken as instruments), and
+    its median pitch is at most `max_above` semitones above the words' median:
+    hand edits deleted nearly every passage pitched well above the lead."""
     if act is None:
         return []
     n = min(len(act), len(voiced))
@@ -52,6 +60,8 @@ def find_wordless_singing(words, voiced, act, midi=None, min_len=2.0, pad=0.4,
         wp = midi[:n][covered & voiced[:n] & ~np.isnan(midi[:n])]
         if len(wp) > 50:
             lo, hi = np.percentile(wp, 5) - 12, np.percentile(wp, 95) + 12
+            if max_above is not None:
+                hi = min(hi, np.median(wp) + max_above)
     gap = int(bridge / HOP_S)
     merged = []
     for a, b in _runs(sing):
@@ -205,3 +215,32 @@ def filler_words(regions, voiced, act, text="nah", line_gap=0.8, min_note=0.2,
             first, prev_end = False, t1
         line += 1
     return words
+
+
+def fold_filler_pitches(notes, regions, above=6, below=12):
+    """Filler notes keep the pitch pYIN measured, which is often an octave
+    above the lead (hand edits moved kept "nah"s down by 12).  Fold notes inside
+    `regions` by octaves into [lead median - below, lead median + above], the
+    lead median taken from the other notes.  -> number of notes moved."""
+    def inside(nt):
+        mid = (nt.t0 + nt.t1) / 2
+        return any(a <= mid <= b for a, b in regions)
+    lead = [nt.pitch for nt in notes if nt.pitch is not None and not inside(nt)]
+    if not lead or not regions:
+        return 0
+    med = float(np.median(lead))
+    moved = 0
+    for nt in notes:
+        if nt.pitch is None or not inside(nt):
+            continue
+        k = 0
+        while nt.pitch + k > med + above:
+            k -= 12
+        while nt.pitch + k < med - below:
+            k += 12
+        if k:
+            nt.pitch += k
+            if nt.pf is not None:
+                nt.pf += k
+            moved += 1
+    return moved

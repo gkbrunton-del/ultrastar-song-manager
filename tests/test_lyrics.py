@@ -258,3 +258,13 @@ def test_search_page_labels_before_the_lyrics_are_dropped():
     assert lines[0] == ["Woo-hoo"] and wins[0][0] == 17.58
     # only at the start: a real line later on is kept, and normal lyrics are untouched
     assert parse_lyrics("Hello\nLyrics\n") == [["Hello"], ["Lyrics"]]
+
+
+def test_backing_words_are_the_mostly_bracketed_ones():
+    from ultrastar.lyrics import backing_key, backing_words
+    lrc = ("[00:34.07] Come on, come on\n[00:36.01] (Together)\n[00:37.15] We will go our way\n"
+           "[00:39.68] (Together)\n[01:06.93] (Go West)\n[01:08.74] Life is peaceful there\n"
+           "[01:10.95] (Go West)\n[01:12.80] I said maybe (I said maybe)\n[01:14.81] (Go West)\n")
+    assert backing_words(lrc) == {"together", "west", "go"}
+    assert backing_words("I said maybe (maybe)\nmaybe\n") == set()      # mostly lead
+    assert backing_key(" West,") == "west"

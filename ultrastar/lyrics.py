@@ -142,3 +142,24 @@ def fetch_lyrics(artist, title, duration, log):
     except Exception as e:
         log(f"  Lyrics lookup failed: {e}")
         return None
+
+
+def backing_words(text, ratio=3):
+    """Words the lyrics mostly write in (brackets), i.e. backing vocals:
+    "(Go West)", "(Together)".  Whisper hears those and they came back as
+    extra sung words that people then delete.  -> set of lower-case words
+    found inside brackets at least twice and `ratio` times as often as outside."""
+    inside, outside = {}, {}
+    for ln in (text or "").splitlines():
+        ln = _LRC_WORD.sub("", _LRC_TS.sub("", ln))
+        for part in re.findall(r"\(([^()]*)\)", ln):
+            for w in re.findall(r"[\w']+", part.lower()):
+                inside[w] = inside.get(w, 0) + 1
+        for w in re.findall(r"[\w']+", re.sub(r"\([^()]*\)", " ", ln).lower()):
+            outside[w] = outside.get(w, 0) + 1
+    return {w for w, c in inside.items() if c >= 2 and c >= ratio * outside.get(w, 0)}
+
+
+def backing_key(word):
+    """A sung word as backing_words() spells it: ' West,' -> 'west'."""
+    return re.sub(r"[^\w']", "", word.lower())
