@@ -209,3 +209,13 @@ def test_track_pitch_pieces_match_and_skip_silence():
     assert voiced[on].mean() > 0.95
     assert np.nanmedian(midi[on & voiced]) == pytest.approx(57, abs=0.2)
     assert not voiced[times < 4].any() and not voiced[times > 66].any()
+
+
+def test_line_start_found_up_to_two_seconds_into_the_word():
+    # the held note runs on 1.8 s into Whisper's "And" (hand edits of
+    # Wonderwall/Go West moved such starts by 1-1.4 s); the new pitch is found
+    times, midi, voiced = _track(8, [(0.5, 3.8, 52), (3.8, 5.0, 59)])
+    p = Word("me", 0.5, 2.0, line=0)
+    w = Word("And", 2.0, 5.0, line=1)
+    assert nt.refine_line_onsets([p, w], times, midi, voiced) == 1
+    assert abs(w.start - 3.8) < 0.03

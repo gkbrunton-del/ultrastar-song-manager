@@ -41,7 +41,7 @@ def trim_to_voiced(w, times, voiced):
 
 
 def refine_line_onsets(words, times, midi, voiced, min_gap=0.08, min_jump=1.5,
-                       min_run=0.08, max_shift=1.5, rms=None):
+                       min_run=0.08, max_shift=2.0, rms=None):
     """Move the first word of each line to where it is really sung.
 
     Whisper often starts a line's first word right where the previous word
@@ -49,8 +49,10 @@ def refine_line_onsets(words, times, midi, voiced, min_gap=0.08, min_jump=1.5,
     and comes in 0.4-1.2 s early.  The real onset is the first place, inside
     the word, where the pitch leaves the held note (by `min_jump` semitones
     for `min_run` s) - or, if the pitch doesn't change, the end of the last
-    breath (an unvoiced gap of `min_gap` s) before that.  Returns how many
-    words moved."""
+    breath (an unvoiced gap of `min_gap` s) before that, looking at most
+    `max_shift` s into the word (2.0: replaying the hand-edited charts, 1.5 s
+    missed held notes that ran on longer; 2-4 s scored the same).  Returns how
+    many words moved."""
     moved = 0
     words = sorted(words, key=lambda w: w.start)
     for p, w in zip(words, words[1:]):
