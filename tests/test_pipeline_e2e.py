@@ -278,3 +278,14 @@ def test_pick_lyrics_keeps_the_version_that_fits_what_whisper_heard():
     assert pipeline.pick_lyrics([edit, full], asr, opts, logs.append) is full
     assert "picked another LRCLIB version" in logs[0]
     assert pipeline.pick_lyrics([full, edit], asr, opts) is full       # first wins ties
+
+
+def test_damaged_mp3_that_decodes_short_is_flagged(monkeypatch):
+    logs = []
+    monkeypatch.setattr(pipeline, "header_duration", lambda p: 210.0)
+    assert pipeline.warn_short_decode("x.mp3", 29.0, logs.append)
+    assert "only 29 s" in logs[0] and "damaged" in logs[0]
+    logs.clear()
+    assert not pipeline.warn_short_decode("x.mp3", 209.5, logs.append)
+    monkeypatch.setattr(pipeline, "header_duration", lambda p: None)
+    assert not pipeline.warn_short_decode("x.mp3", 1.0, logs.append) and not logs

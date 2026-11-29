@@ -138,6 +138,27 @@ def pick_lyrics(cands, asr, opts, log=lambda m: None):
     return best[1]
 
 
+def header_duration(path):
+    """The length the mp3's own header claims (seconds), or None."""
+    try:
+        import mutagen
+        f = mutagen.File(path)
+        return float(f.info.length) if f is not None and f.info else None
+    except Exception:
+        return None
+
+
+def warn_short_decode(path, decoded_s, log, frac=0.8):
+    """A damaged mp3 (blocks of zeros on disk) decodes only up to the first bad
+    block, and the chart then stops there.  Say so instead of failing quietly."""
+    want = header_duration(path)
+    if want and decoded_s < frac * want:
+        log(f"WARNING: only {decoded_s:.0f} s of this mp3's {want:.0f} s could be "
+            "decoded - the file looks damaged; replace it and generate again")
+        return True
+    return False
+
+
 def generate(opts, log=print):
     import librosa
     meta = read_tags(opts.mp3)
@@ -157,6 +178,7 @@ def generate(opts, log=print):
 
     log(f"Loading {opts.mp3}")
     mix, _ = librosa.load(opts.mp3, sr=SR, mono=True)
+    warn_short_decode(opts.mp3, len(mix) / SR, log)
     vocals = mix
     work_root = os.path.join(opts.out_dir, ".work")    # Demucs scratch files
     os.makedirs(work_root, exist_ok=True)
