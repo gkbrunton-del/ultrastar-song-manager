@@ -62,17 +62,17 @@ def build_editor(parent, root, app):
 
     # ---- song card
     song_f = ttk.LabelFrame(outer, text=" Song ", style="Card.TLabelframe",
-                            padding=(12, 6, 12, 10))
+                            padding=(12, 4, 12, 6))
     song_f.grid(row=1, column=0, sticky="we")
     song_f.columnconfigure(1, weight=1)
 
     def row(r, label, var, browse=None, parent=song_f):
-        ttk.Label(parent, text=label).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=3)
+        ttk.Label(parent, text=label).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=2)
         e = ttk.Entry(parent, textvariable=var)
-        e.grid(row=r, column=1, sticky="we", pady=3)
+        e.grid(row=r, column=1, sticky="we", pady=2)
         if browse:
             ttk.Button(parent, text="Browse...", command=browse).grid(
-                row=r, column=2, padx=(8, 0), pady=3)
+                row=r, column=2, padx=(8, 0), pady=2)
         return e
     def pick_mp3():
         p = filedialog.askopenfilename(filetypes=[("Audio", "*.mp3 *.wav *.flac *.ogg *.m4a")])
@@ -113,10 +113,10 @@ def build_editor(parent, root, app):
 
     # ---- settings + options side by side
     mid = ttk.Frame(outer)
-    mid.grid(row=2, column=0, sticky="we", pady=10)
+    mid.grid(row=2, column=0, sticky="we", pady=6)
     mid.columnconfigure(1, weight=1)
     set_f = ttk.LabelFrame(mid, text=" Settings ", style="Card.TLabelframe",
-                           padding=(12, 6, 12, 10))
+                           padding=(12, 4, 12, 6))
     set_f.grid(row=0, column=0, sticky="nsw", padx=(0, 10))
     for r, (label, make) in enumerate((
             ("Language", lambda f: ttk.Combobox(f, textvariable=lang, width=10,
@@ -128,10 +128,10 @@ def build_editor(parent, root, app):
                                                    textvariable=octv, width=7)),
             ("BPM (blank = auto)", lambda f: ttk.Entry(f, textvariable=bpmv, width=11)),
             ("Fallback filler", lambda f: ttk.Entry(f, textvariable=fillword, width=11)))):
-        ttk.Label(set_f, text=label).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=3)
-        make(set_f).grid(row=r, column=1, sticky="w", pady=3)
+        ttk.Label(set_f, text=label).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=2)
+        make(set_f).grid(row=r, column=1, sticky="w", pady=2)
     opts_f = ttk.LabelFrame(mid, text=" Options ", style="Card.TLabelframe",
-                            padding=(12, 6, 12, 10))
+                            padding=(12, 4, 12, 6))
     opts_f.grid(row=0, column=1, sticky="nsew")
     for i, (text, var) in enumerate((
             ("Isolate vocals (Demucs, slow but better)", demucs),
@@ -150,11 +150,27 @@ def build_editor(parent, root, app):
     btns.grid(row=3, column=0, sticky="we", pady=(0, 8))
     progress = ttk.Progressbar(outer, mode="indeterminate")
 
+    # ---- queue: songs waiting to be generated (Inventory, Music Search, Downloads)
+    q_f = ttk.LabelFrame(outer, text=" Queue ", style="Card.TLabelframe", padding=6)
+    q_f.grid(row=5, column=0, sticky="we", pady=(0, 8))
+    q_f.columnconfigure(0, weight=1)
+    qtree = ttk.Treeview(q_f, columns=("n", "song", "status"), show="headings",
+                         selectmode="extended", height=4)
+    for key, title, width, stretch in (("n", "#", 36, False), ("song", "Song", 420, True),
+                                       ("status", "Status", 260, True)):
+        qtree.heading(key, text=title)
+        qtree.column(key, width=width, stretch=stretch, anchor="e" if key == "n" else "w")
+    q_sb = ttk.Scrollbar(q_f, orient="vertical", command=qtree.yview)
+    qtree.configure(yscrollcommand=q_sb.set)
+    qtree.grid(row=0, column=0, rowspan=3, sticky="nsew")
+    q_sb.grid(row=0, column=1, rowspan=3, sticky="ns")
+    q = {"items": [], "next": 1, "paused": False, "current": None, "wait_msg": False}
+
     # ---- log
     log_f = ttk.LabelFrame(outer, text=" Log ", style="Card.TLabelframe", padding=6)
-    log_f.grid(row=5, column=0, sticky="nsew")
-    outer.rowconfigure(5, weight=1)
-    logbox = tk.Text(log_f, height=12, wrap="word")
+    log_f.grid(row=6, column=0, sticky="nsew")
+    outer.rowconfigure(6, weight=1, minsize=120)
+    logbox = tk.Text(log_f, height=8, wrap="word")
     log_sb = ttk.Scrollbar(log_f, orient="vertical", command=logbox.yview)
     logbox.configure(yscrollcommand=log_sb.set)
     log_sb.pack(side="right", fill="y", padx=(4, 0))
@@ -169,6 +185,22 @@ def build_editor(parent, root, app):
                "muted" if msg.startswith("-" * 10) else ())
         logbox.insert("end", msg + "\n", tag)
         logbox.see("end")
+        if job.running() and msg.strip() and not msg.startswith((" ", "-" * 10, "CUDA")):
+            run["stage"] = msg.strip().splitlines()[0]
+            show_activity()
+
+    def show_activity():
+        """Beside the locked buttons: what the run is doing, so it's clear why
+        they are greyed out."""
+        if not job.running():
+            activity.config(text="")
+            return
+        stage = run.get("stage") or "starting"
+        if len(stage) > 70:
+            stage = stage[:67] + "..."
+        name = run.get("name") or "the song"
+        activity.config(text=f"Generating {name}: {stage}  (controls unlock when it "
+                        "finishes; Stop ends it)")
 
     def open_preview(chart, ref=None):
         try:
@@ -252,10 +284,12 @@ def build_editor(parent, root, app):
         except ValueError as e:
             log(str(e))
             return False
-        set_busy(True)
-        run["t0"], run["out"] = time.time(), o.out_dir
+        run["t0"], run["out"], run["mp3"], run["stage"] = time.time(), o.out_dir, o.mp3, ""
+        run["name"] = " - ".join(x for x in (o.artist.strip(), o.title.strip()) if x) or \
+            os.path.splitext(os.path.basename(o.mp3))[0]
         log("-" * 60)
         job.start(o)
+        set_busy(True)
         return True
 
     def stop():
@@ -271,7 +305,7 @@ def build_editor(parent, root, app):
                 yield c
                 yield from walk(c)
         for w in walk(outer):
-            if w in (stop_btn, logbox) or not isinstance(
+            if w in (stop_btn, logbox) or w in queue_btns or not isinstance(
                     w, (ttk.Entry, ttk.Button, ttk.Checkbutton, ttk.Combobox, ttk.Spinbox)):
                 continue
             if w in (edit_btn, play_btn) and not busy:
@@ -286,6 +320,8 @@ def build_editor(parent, root, app):
             progress.stop()
             progress.grid_remove()
             status.config(text="")
+        show_activity()
+        update_queue_btns()
 
     btn = ttk.Button(btns, text="Generate UltraStar File", command=start, style="Accent.TButton")
     btn.pack(side="left")
@@ -303,6 +339,145 @@ def build_editor(parent, root, app):
     update_editor_btn()
     status = ttk.Label(btns, text="", style="Status.TLabel")
     status.pack(side="right")
+    activity = ttk.Label(btns, text="", style="Sub.TLabel", anchor="w")
+    activity.pack(side="left", fill="x", expand=True, padx=(14, 8))
+
+    # ---- the queue
+    def q_label(it):
+        e = it["entry"]
+        return getattr(e, "name", "") or library_name(e)
+
+    def library_name(e):
+        return " - ".join(x for x in (e.artist, e.title) if x) or os.path.basename(e.mp3)
+
+    def q_show(it):
+        iid = str(it["key"])
+        vals = (q["items"].index(it) + 1, q_label(it), it["status"])
+        if qtree.exists(iid):
+            qtree.item(iid, values=vals, tags=(it["state"],))
+        else:
+            qtree.insert("", "end", iid=iid, values=vals, tags=(it["state"],))
+
+    def q_style():
+        p = theme.palette()
+        for tag, colour in (("done", "ok"), ("failed", "err"), ("stopped", "err"),
+                            ("working", "accent")):
+            qtree.tag_configure(tag, foreground=p[colour])
+
+    def q_set(it, state, text):
+        it["state"], it["status"] = state, text
+        q_show(it)
+        if state == "working":
+            qtree.see(str(it["key"]))
+
+    def q_waiting():
+        return [i for i in q["items"] if i["state"] == "waiting"]
+
+    def queue_add(e):
+        """Add a song (SongEntry-like: mp3, artist, title) to the queue; it
+        starts at once when nothing is running.  -> True."""
+        mp3 = os.path.normcase(os.path.abspath(e.mp3 or ""))
+        if not e.mp3:
+            return False
+        if any(os.path.normcase(os.path.abspath(i["entry"].mp3)) == mp3
+               and i["state"] in ("waiting", "working") for i in q["items"]):
+            return True                       # already queued
+        it = {"key": q["next"], "entry": e, "state": "waiting", "status": "Waiting"}
+        q["next"] += 1
+        q["items"].append(it)
+        q_show(it)
+        update_queue_btns()
+        root.after(50, queue_next)
+        return True
+
+    def queue_next():
+        # q["current"]: its result may not be polled yet although the worker ended
+        if job.running() or q["current"] is not None or q["paused"] or not q_waiting():
+            update_queue_btns()
+            return
+        if app.downloads_running():
+            if not q["wait_msg"]:
+                q["wait_msg"] = True
+                log("The Song Downloads tab is busy; the queue carries on when it has finished.")
+            for it in q_waiting()[:1]:
+                q_set(it, "waiting", "Waiting for Song Downloads to finish")
+            return                            # poll() tries again
+        q["wait_msg"] = False
+        it = q_waiting()[0]
+        e = it["entry"]
+        load_song(e.mp3, e.artist, e.title, app.library() or v["out"].get())
+        if start():
+            q["current"] = it
+            q_set(it, "working", "Generating...")
+        else:
+            q_set(it, "failed", "Couldn't start (see the log)")
+            root.after(200, queue_next)
+        update_queue_btns()
+
+    def queue_finished(kind, text):
+        it, q["current"] = q["current"], None
+        if it is None:
+            return
+        if kind == "done":
+            q_set(it, "done", f"Done in {fmt(time.time() - run['t0'])}")
+        elif kind == "stopped":
+            q_set(it, "stopped", "Stopped")
+            if q_waiting():
+                q["paused"] = True            # Stop pauses the rest
+                log("Queue paused: press Start Queue to carry on.")
+        else:
+            first = (text or "").strip().splitlines()[:1]
+            q_set(it, "failed", "Failed: " + (first[0] if first else "?")[:100])
+        root.after(500, queue_next)
+
+    def queue_start():
+        q["paused"] = False
+        for it in q["items"]:
+            if it["state"] == "stopped":
+                q_set(it, "waiting", "Waiting")
+        queue_next()
+
+    def queue_remove():
+        for iid in qtree.selection():
+            it = next((i for i in q["items"] if str(i["key"]) == iid), None)
+            if it and it["state"] != "working":
+                q["items"].remove(it)
+                qtree.delete(iid)
+        for it in q["items"]:
+            q_show(it)                        # renumber
+        update_queue_btns()
+
+    def queue_clear():
+        for it in [i for i in q["items"] if i["state"] in ("done", "failed")]:
+            q["items"].remove(it)
+            qtree.delete(str(it["key"]))
+        for it in q["items"]:
+            q_show(it)
+        update_queue_btns()
+
+    def update_queue_btns(*_):
+        waiting = bool(q_waiting()) or any(i["state"] == "stopped" for i in q["items"])
+        qstart.state(["!disabled"] if waiting and not job.running() and
+                     (q["paused"] or any(i["state"] == "stopped" for i in q["items"]))
+                     else ["disabled"])
+        sel = [i for i in q["items"] if str(i["key"]) in qtree.selection()]
+        qremove.state(["!disabled"] if any(i["state"] != "working" for i in sel)
+                      else ["disabled"])
+        qclear.state(["!disabled"] if any(i["state"] in ("done", "failed")
+                                          for i in q["items"]) else ["disabled"])
+        n = len(q_waiting())
+        q_f.config(text=f" Queue ({n} waiting) " if n else " Queue ")
+
+    qstart = ttk.Button(q_f, text="Start Queue", command=queue_start)
+    qstart.grid(row=0, column=2, sticky="new", padx=(8, 0))
+    qremove = ttk.Button(q_f, text="Remove", command=queue_remove)
+    qremove.grid(row=1, column=2, sticky="new", padx=(8, 0), pady=(2, 0))
+    qclear = ttk.Button(q_f, text="Clear Finished", command=queue_clear)
+    qclear.grid(row=2, column=2, sticky="new", padx=(8, 0), pady=(2, 0))
+    queue_btns = (qstart, qremove, qclear)
+    qtree.bind("<<TreeviewSelect>>", update_queue_btns)
+    q_style()
+    update_queue_btns()
 
     ticks = {"n": 0}
 
@@ -325,10 +500,20 @@ def build_editor(parent, root, app):
                 shutil.rmtree(os.path.join(run["out"] or "", ".work"), ignore_errors=True)
             else:
                 log("ERROR: " + text)
+                if "DamagedAudioError" in text or "is damaged" in text:
+                    from . import library
+                    folder = os.path.dirname(run.get("mp3") or "")
+                    if folder:                # the Inventory flags it for Repair
+                        library.set_issue(folder, "damaged mp3")
+                        log("The Inventory now lists this song under 'Needs repair': "
+                            "Repair downloads its music again.")
             set_busy(False)
+            queue_finished(kind, text)
             app.generation_finished(kind)
+        if ticks["n"] % 8 == 0 and q_waiting() and not q["paused"]:
+            queue_next()                      # e.g. Song Downloads has finished
         if job.running() and run["t0"]:
-            status.config(text=f"Working... {fmt(time.time() - run['t0'])}")
+            status.config(text=f"{fmt(time.time() - run['t0'])}")
         root.after(150, poll)
 
     def fmt(sec):
@@ -351,7 +536,9 @@ def build_editor(parent, root, app):
                            running=job.running, options=options, log=log,
                            logbox=logbox, out=v["out"], open_editor=open_preview,
                            song_preview=lambda chart: _song_preview(chart),
-                           frame=outer)
+                           frame=outer, queue_add=queue_add, queue=q, queue_tree=qtree,
+                           queue_start=queue_start, restyle=q_style,
+                           activity=activity)
 
 
 def ask_library(root, current=""):
@@ -377,7 +564,7 @@ def run_gui():
     root.title("UltraStar Song Manager")
     # wide enough for every Inventory button row, but never bigger than the screen
     w = min(1240, root.winfo_screenwidth() - 40)
-    h = min(860, root.winfo_screenheight() - 80)
+    h = min(960, root.winfo_screenheight() - 80)
     root.geometry(f"{w}x{h}")
     root.minsize(min(1000, w), min(660, h))
     root.withdraw()              # shown once fully themed (see first_show)
@@ -471,8 +658,12 @@ def run_gui():
         return not editor.running()
     app.load_in_editor = load_in_editor
 
-    def generate(e):
-        return bool(load_in_editor(e) and editor.generate())
+    def generate(e, show=True):
+        """Queue a song on the UltraStar Generator tab (starts now if idle)."""
+        ok = editor.queue_add(e)
+        if ok and show:
+            nb.select(tabs["ed"])
+        return ok
     app.generate = generate
     inventory = InventoryTab(tabs["inv"], app)
     app.generation_finished = inventory.generation_finished
@@ -490,6 +681,15 @@ def run_gui():
         return added
     app.queue_download = queue_download
     app.queued_songs = lambda: downloads.queued_songs()
+
+    def queue_repair(entry, need):
+        added = downloads.add_repair(entry, need)
+        if added:
+            downloads.status.config(text="Press Start to run the repairs.")
+            nb.select(tabs["dl"])
+        downloads.update_buttons()
+        return added
+    app.queue_repair = queue_repair
     search = SearchTab(tabs["ms"], app)
 
     def tab_changed(e):
@@ -508,6 +708,7 @@ def run_gui():
         theme.apply(root, m)
         theme.save_mode(m)
         theme.style_text(editor.logbox)
+        editor.restyle()
         downloads.restyle()
         search.restyle()
         theme_btn.config(text=theme_label())

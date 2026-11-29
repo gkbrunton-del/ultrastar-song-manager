@@ -23,11 +23,12 @@ def _base(s):
     s = unicodedata.normalize("NFKD", s or "")
     s = "".join(c for c in s if not unicodedata.combining(c)).casefold()
     s = s.replace("&", " and ").replace("+", " and ")
+    s = re.sub(r"['‘’`´]", "", s)       # Don't = Dont, not "don t"
     return s
 
 
 def _tidy(s):
-    s = re.sub(r"[^\w]+", " ", s)
+    s = re.sub(r"[\W_]+", " ", s)        # "_" too: song folders replace ? : / with _
     s = re.sub(r"^(?:the|a|an)\s+", "", s.strip())
     return re.sub(r"\s+", " ", s).strip()
 
@@ -41,7 +42,7 @@ def norm_title(t):
 
 def norm_artist(a):
     a = _BRACKETS.sub(" ", _base(a))
-    a = re.sub(r"[^\w]+", " ", a)
+    a = re.sub(r"[\W_]+", " ", a)
     a = _FEAT.sub("", " " + a).strip()
     return _tidy(a)
 
@@ -52,6 +53,11 @@ def similar(a, b):
     if a == b:
         return 1.0
     return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def _compact(s):
+    """Without spaces: 'Jay Z' = 'Jay-Z' = 'JayZ', 'Sk8er Boi' = 'Sk8erBoi'."""
+    return s.replace(" ", "")
 
 
 def _same_artist(a, b):
@@ -87,19 +93,21 @@ class LibraryIndex:
         a, t = norm_artist(artist), norm_title(title)
         self.items.append((a, t, name))
         self.by_key.setdefault((a, t), name)
+        self.by_key.setdefault((_compact(a), _compact(t)), name)
 
     def __len__(self):
         return len(self.items)
 
     def lookup(self, artist, title):
         a, t = norm_artist(artist), norm_title(title)
-        if (a, t) in self.by_key:
-            return "have", self.by_key[(a, t)]
+        for key in ((a, t), (_compact(a), _compact(t))):
+            if key in self.by_key:
+                return "have", self.by_key[key]
         best, best_name = 0.0, ""
         for ia, it, name in self.items:
             if not _same_artist(a, ia):
                 continue
-            if it == t:
+            if it == t or _compact(it) == _compact(t):
                 return "have", name
             r = similar(t, it)
             short, long_ = sorted((t, it), key=len)

@@ -1,0 +1,105 @@
+"""Small Tk helpers shared by the tabs: a "?" button that explains a filter's
+syntax, and hover tooltips (for a widget, or per row/column of a Treeview)."""
+
+
+def help_button(parent, title, text):
+    """A small "?" button that shows `text` (fixed-width) in a window."""
+    from tkinter import ttk
+    b = ttk.Button(parent, text="?", width=3,
+                   command=lambda: show_help(parent.winfo_toplevel(), title, text))
+    Tooltip(b, lambda: "Search syntax")
+    return b
+
+
+def show_help(root, title, text):
+    import tkinter as tk
+    from tkinter import ttk
+
+    from . import theme
+    win = tk.Toplevel(root)
+    win.title(title)
+    win.transient(root)
+    win.resizable(False, False)
+    theme.dark_title_bar(win, theme.mode() == "dark")
+    f = ttk.Frame(win, padding=14)
+    f.pack(fill="both", expand=True)
+    lines = text.splitlines()
+    box = tk.Text(f, width=max(len(ln) for ln in lines) + 2, height=len(lines) + 1,
+                  wrap="none", font=("Consolas", 10), borderwidth=0)
+    theme.style_text(box)
+    box.insert("1.0", text)
+    box.config(state="disabled")
+    box.pack(fill="both", expand=True)
+    ttk.Button(f, text="Close", command=win.destroy).pack(anchor="e", pady=(10, 0))
+    win.bind("<Escape>", lambda e: win.destroy())
+    win.focus_set()
+    return win
+
+
+class Tooltip:
+    """Hover text for a widget.  text: callable(event) or callable() -> str;
+    an empty string shows nothing.  Follows the mouse inside the widget, so it
+    works for Treeview rows too (see tree_tooltip)."""
+    DELAY = 450
+
+    def __init__(self, widget, text):
+        self.w, self.text = widget, text
+        self.tip, self.after, self.shown = None, None, None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Motion>", self._schedule, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
+
+    def _text(self, e):
+        try:
+            return self.text(e) or ""
+        except TypeError:
+            return self.text() or ""
+
+    def _schedule(self, e):
+        txt = self._text(e)
+        if txt == self.shown and self.tip is not None:
+            return
+        self.hide()
+        if txt:
+            self.after = self.w.after(self.DELAY, lambda: self.show(txt, e.x_root, e.y_root))
+
+    def show(self, txt, x, y):
+        import tkinter as tk
+
+        from . import theme
+        self.after = None
+        p = theme.palette()
+        self.tip = tk.Toplevel(self.w)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_geometry(f"+{x + 14}+{y + 16}")
+        tk.Label(self.tip, text=txt, justify="left", padx=8, pady=4,
+                 bg=p.get("field", "#2b2b2b"), fg=p.get("fg", "#ffffff"),
+                 relief="solid", borderwidth=1).pack()
+        self.shown = txt
+
+    def hide(self, _e=None):
+        if self.after:
+            self.w.after_cancel(self.after)
+            self.after = None
+        if self.tip is not None:
+            try:
+                self.tip.destroy()
+            except Exception:
+                pass
+        self.tip, self.shown = None, None
+
+
+def tree_tooltip(tree, text_for):
+    """Tooltip per cell: text_for(iid, column_key) -> str ('' = none)."""
+    def text(e):
+        iid = tree.identify_row(e.y)
+        col = tree.identify_column(e.x)            # '#3'
+        if not iid or not col:
+            return ""
+        try:
+            key = tree["columns"][int(col[1:]) - 1]
+        except (ValueError, IndexError):
+            return ""
+        return text_for(iid, key)
+    return Tooltip(tree, text)

@@ -390,3 +390,105 @@ def test_queue_shows_year_and_genre_and_looks_up_the_missing_ones(dl, monkeypatc
     t.start()
     assert t.job.started[0]["year"] == "1995" and t.job.started[0]["genre"] == "Indie"
 
+
+
+# ------------------------------------------------------ generator queue ---
+class FakeGenJob:
+    """worker.Job stand-in for the Generator tab: runs until finish()."""
+    made = []
+
+    def __init__(self, *a, **k):
+        self.started, self.events, self.alive = [], [], False
+        FakeGenJob.made.append(self)
+
+    def start(self, opts):
+        self.started.append(opts)
+        self.alive = True
+
+    def running(self):
+        return self.alive
+
+    def finish(self, kind="done", text=""):
+        self.alive = False
+        self.events.append((kind, text))
+
+    def poll(self):
+        out, self.events = self.events, []
+        return out
+
+    def stop(self):
+        if self.alive:
+            self.finish("stopped", "stopped")
+
+
+def test_generator_queue_runs_songs_in_turn_and_flags_a_damaged_mp3(
+        tmp_path, monkeypatch, no_display_check):
+    from ultrastar import library
+    lib = tmp_path / "lib"
+    a, b = make_song(lib, "A - One"), make_song(lib, "B - Two")
+    c = make_song(lib, "C - Three")
+    settings.put("library", str(lib))
+    FakeGenJob.made = []
+    monkeypatch.setattr(gui, "Job", FakeGenJob)
+    # the busy bar's 12 ms animation keeps root.update() (pump) from ever
+    # returning here; mainloop doesn't mind it
+    from tkinter import ttk
+    monkeypatch.setattr(ttk.Progressbar, "start", lambda self, interval=None: None)
+    seen = {}
+
+    def check(root, made):
+        app, inv = made["app"], made["InventoryTab"]
+        assert pump(root, lambda: len(inv.all_rows) == 3)
+        job = FakeGenJob.made[0]
+        entries = {e.name: e for e in (r["entry"] for r in inv.all_rows)}
+        for n in ("A - One", "B - Two", "C - Three"):
+            assert app.generate(entries[n]) is True
+        app.generate(entries["B - Two"])                   # already queued: once only
+        assert pump(root, lambda: len(job.started) == 1)
+        assert job.started[0].mp3.endswith("A - One.mp3")
+        texts = [w.cget("text") for w in widgets(root) if w.winfo_class() == "TLabel"]
+        seen["activity"] = any(t.startswith("Generating A - One") for t in texts)
+        job.finish("done", str(a / "A - One.txt"))
+        assert pump(root, lambda: len(job.started) == 2)
+        assert job.started[1].mp3.endswith("B - Two.mp3")
+        job.finish("error", "DamagedAudioError: Stopped: B - Two.mp3 is damaged")
+        assert pump(root, lambda: len(job.started) == 3)
+        seen["issue"] = library.issue_of(str(b))
+        job.stop()                                          # Stop: the queue pauses
+        tree = next(w for w in widgets(root) if w.winfo_class() == "Treeview"
+                    and tuple(w["columns"]) == ("n", "song", "status"))
+
+        def rows():
+            return [tree.item(i, "values")[1:] for i in tree.get_children()]
+        pump(root, lambda: rows()[2][1] == "Stopped", timeout=3)
+        seen["rows"] = rows()
+
+    run_main_window(monkeypatch, check)
+    assert seen["activity"]
+    assert seen["issue"] == "damaged mp3"
+    assert [r[0] for r in seen["rows"]] == ["A - One", "B - Two", "C - Three"]
+    assert seen["rows"][0][1].startswith("Done") and seen["rows"][1][1].startswith("Failed")
+    assert seen["rows"][2][1] == "Stopped"
+    assert c.exists()
+
+
+def test_repairs_and_finished_downloads_feed_the_queues(dl, monkeypatch):
+    from ultrastar import library
+    t = dl.tab
+    d = make_song(dl.lib, "A - One")
+    e = library.read_song(str(d))
+    assert t.add_repair(e, ["video", "mp3"]) == 1
+    assert t.add_repair(e, ["video", "mp3"]) == 0             # once
+    t.start()
+    job = t.job.started[0]
+    assert job["repair"] == str(d) and job["need"] == ["video", "mp3"] and job["url"] == ""
+    # a finished song can be sent to the Generator queue
+    generated = []
+    t.app.generate = lambda entry, show=True: generated.append(entry.name) or True
+    t.items[0]["state"] = "done"
+    t.tree.selection_set(str(t.items[0]["key"]))
+    dl.root.update()
+    t.update_buttons()
+    assert t.genq_btn.instate(["!disabled"])
+    t.add_to_generator()
+    assert generated == ["A - One"] and (d / "A - One.txt.bak").exists()

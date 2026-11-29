@@ -20,7 +20,7 @@ from . import webcache
 
 SEARCH_RESULTS = 6
 CACHE_DAYS = 60
-CACHE_VERSION = 2           # bump when score() changes, so old picks are re-scored
+CACHE_VERSION = 3          # bump when score() changes, so old picks are re-scored
 
 # word in the video title -> penalty (only if the song's own title hasn't got it)
 PENALTIES = {
@@ -36,8 +36,13 @@ PENALTIES = {
     "documentary": 50, "behind the scenes": 45, "making of": 45, "teaser": 40,
     "trailer": 40, "shorts": 40, "tiktok": 30, "lyrics": 6, "lyric": 6,
 }
-GOOD = (("official music video", 18), ("official video", 18), ("official audio", 12),
-        ("official hd video", 18), ("official", 6), ("remastered", 2), ("hd", 1))
+# "Official" in the title is the strongest sign: it is the release the synced
+# lyrics are timed to, so it wins over an unlabelled upload on the artist's
+# own or "Topic" channel (artist channel 25 + Topic 8 = 33; artist in the
+# title 15 + "official" 30 = 45)
+GOOD = (("official music video", 40), ("official video", 40), ("official hd video", 40),
+        ("official lyric video", 35), ("official audio", 32), ("official", 30),
+        ("remastered", 2), ("hd", 1))
 
 
 def norm(s):

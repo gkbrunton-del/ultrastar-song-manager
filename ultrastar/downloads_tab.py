@@ -79,6 +79,9 @@ class DownloadsTab:
         self.retry_btn.pack(side="left", padx=(8, 0))
         self.clear_btn = ttk.Button(btns, text="Clear Finished", command=self.clear_finished)
         self.clear_btn.pack(side="left", padx=(8, 0))
+        self.genq_btn = ttk.Button(btns, text="Add to Generator Queue",
+                                   command=self.add_to_generator)
+        self.genq_btn.pack(side="left", padx=(8, 0))
         self.status = ttk.Label(btns, text="", style="Status.TLabel")
         self.status.pack(side="right")
 
@@ -154,6 +157,33 @@ class DownloadsTab:
         self.clear_btn.state(["!disabled"] if any(
             i["state"] in FINISHED for i in self.items) else ["disabled"])
         self.add_btn.state(["disabled"] if self.adding else ["!disabled"])
+        self.genq_btn.state(["!disabled"] if any(self.song_entry(i) for i in sel
+                                                 if i["state"] in FINISHED)
+                            else ["disabled"])
+
+    def song_entry(self, it):
+        """The library song a finished item made (or repaired), or None."""
+        from .library import read_song
+        lib = self.app.library()
+        folder = it.get("repair") or (lib and os.path.join(lib, song_name(it["artist"],
+                                                                          it["title"])))
+        if not folder or not os.path.isdir(folder):
+            return None
+        e = read_song(folder)
+        return e if e.mp3 else None
+
+    def add_to_generator(self):
+        """Generate the selected finished songs (again) on the Generator tab."""
+        n = 0
+        for it in self.selected():
+            e = self.song_entry(it) if it["state"] in FINISHED else None
+            if e is None:
+                continue
+            if e.chart and not os.path.exists(e.chart + ".bak"):
+                shutil.copyfile(e.chart, e.chart + ".bak")
+            n += bool(self.app.generate(e, show=False))
+        self.status.config(text=f"Added {n} song(s) to the UltraStar Generator queue"
+                           if n else "Select finished songs to generate them.")
 
     def popup(self, e):
         iid = self.tree.identify_row(e.y)
@@ -166,7 +196,9 @@ class DownloadsTab:
         m.delete(0, "end")
         for text, btn, cmd in (("Edit Artist/Title...", self.edit_btn, self.edit),
                                ("Remove", self.remove_btn, self.remove),
-                               ("Retry Failed", self.retry_btn, self.retry)):
+                               ("Retry Failed", self.retry_btn, self.retry),
+                               ("Add to Generator Queue", self.genq_btn,
+                                self.add_to_generator)):
             m.add_command(label=text, command=cmd,
                           state="disabled" if btn.instate(["disabled"]) else "normal")
         try:
@@ -278,11 +310,32 @@ class DownloadsTab:
         self.app.run_bg(lambda report: songinfo.lookup(artist, title), done,
                         lambda err: None)
 
+    def add_repair(self, entry, need):
+        """Queue a library song to have its video and/or music ("video", "mp3")
+        downloaded again (Inventory > Repair).  The video is the one Music
+        Search would pick (sources/ytmatch.py), found when the item runs.
+        -> 1 if added."""
+        if any(i.get("repair") == entry.folder and i["state"] not in FINISHED + ("failed",)
+               for i in self.items):
+            return 0
+        what = " + ".join({"video": "video", "mp3": "music"}[n] for n in need)
+        it = {"key": self.next_key, "url": "(finds the video)", "artist": entry.artist,
+              "title": entry.title, "year": entry.year, "genre": entry.genre,
+              "repair": entry.folder, "need": list(need), "state": "waiting",
+              "status": f"Waiting (repair: {what})"}
+        self.next_key += 1
+        self.items.append(it)
+        self.show(it)
+        self.log(f"Repair queued: {os.path.basename(entry.folder)} ({what})")
+        return 1
+
     def queued_songs(self):
         """(artist, title) of every song in the queue that isn't finished."""
         return [(i["artist"], i["title"]) for i in self.items if i["state"] != "done"]
 
     def check_exists(self, it):
+        if it.get("repair"):
+            return False                     # a repair works on the existing folder
         lib = self.app.library()
         if lib and it["artist"] and it["title"] and \
                 os.path.exists(os.path.join(lib, song_name(it["artist"], it["title"]))):
@@ -366,10 +419,13 @@ class DownloadsTab:
                 return
         self.current = it
         self.set_state(it, "working", "Starting")
-        self.job.start({"url": it["url"], "artist": it["artist"], "title": it["title"],
-                        "year": it.get("year", ""), "genre": it.get("genre", ""),
-                        "library": self.app.library(), "key": it["key"],
-                        "generate": self.gen.get(), "opts": opts})
+        job = {"url": it["url"], "artist": it["artist"], "title": it["title"],
+               "year": it.get("year", ""), "genre": it.get("genre", ""),
+               "library": self.app.library(), "key": it["key"],
+               "generate": self.gen.get(), "opts": opts}
+        if it.get("repair"):
+            job.update(url="", repair=it["repair"], need=it["need"])
+        self.job.start(job)
         self.status.config(text=f"Working on {song_name(it['artist'], it['title'])}")
         self.update_buttons()
 
@@ -398,6 +454,12 @@ class DownloadsTab:
                     res = str(text or "")
                     if res.startswith(batch.SKIPPED):
                         self.set_state(it, "skipped", "Skipped: " + res[len(batch.SKIPPED):])
+                    elif it.get("repair"):
+                        from .library import clear_issue
+                        clear_issue(it["repair"])
+                        self.set_state(it, "done", "Repaired" + (
+                            " + new UltraStar file" if res.endswith(".txt") else ""))
+                        self.log(f"Done: repaired {os.path.basename(it['repair'])}")
                     else:
                         self.set_state(it, "done", "Done" if res.endswith(".txt")
                                        else "Done (no UltraStar file)")

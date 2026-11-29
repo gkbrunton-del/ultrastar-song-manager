@@ -33,6 +33,8 @@ def process_item(item, log=print):
     def status(text):
         log(STATUS + text)
 
+    if item.get("repair"):
+        return repair_item(item, log)
     artist, title = item["artist"].strip(), item["title"].strip()
     if not artist or not title:
         raise ValueError("Artist and Title are needed to name the song folder")
@@ -82,6 +84,82 @@ def process_item(item, log=print):
     opts = copy.copy(item["opts"])
     opts.mp3 = os.path.join(final, name + ".mp3")
     opts.out_dir, opts.artist, opts.title, opts.lyrics = library, artist, title, ""
+    return pipeline.generate(opts, log)
+
+
+def repair_item(item, log=print):
+    """Inventory > Repair: download an existing song's video and/or music
+    again into its folder.  item: dict(repair=<song folder>, need=["video",
+    "mp3"], url (blank: the video ytmatch picks for the song), library, key,
+    generate, opts).  Replaced files go to the Recycle Bin; the chart's #MP3 /
+    #VIDEO tags follow the new files.  New music + generate -> a new chart
+    (the old one kept as .bak).  -> chart path or the folder."""
+    from . import library as lib
+    from .sources import ytmatch
+
+    def status(text):
+        log(STATUS + text)
+
+    folder, need = item["repair"], set(item.get("need") or ("video", "mp3"))
+    e = read_song(folder)
+    if not os.path.isdir(folder):
+        raise FileNotFoundError(f"song folder not found: {folder}")
+    name = os.path.basename(os.path.normpath(folder))
+    url = item.get("url") or ""
+    if not url:
+        status("Finding the video")
+        best = ytmatch.find(e.artist, e.title)["best"]
+        if not best:
+            raise RuntimeError(f"no YouTube video found for {e.artist} - {e.title}")
+        url = best["url"]
+        log(f"Video for {name}: {best.get('title', '')} ({url})")
+    work = work_dir(item["library"] or os.path.dirname(folder), item.get("key", "0"))
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    new = {}
+    try:
+        ffmpeg = audio_extract.find_ffmpeg()
+        if not ffmpeg:
+            raise RuntimeError("ffmpeg not found (winget install Gyan.FFmpeg)")
+        status("Downloading")
+        log(f"Downloading {url}")
+        path, info = video.download(url, os.path.join(work, "download"),
+                                    progress=status, ffmpeg=ffmpeg)
+        if "mp3" in need:
+            status("Extracting MP3")
+            new["mp3"] = audio_extract.extract_mp3(path, os.path.join(work, name + ".mp3"),
+                                                   e.artist, e.title, ffmpeg=ffmpeg)
+        if "video" in need:
+            status("Removing sound from video")
+            new["video"] = audio_extract.silent_video(path, os.path.join(work, name + ".mp4"),
+                                                      info.get("vcodec", ""), ffmpeg=ffmpeg)
+        for kind, src in new.items():
+            old = getattr(e, kind)
+            dst = os.path.join(folder, os.path.basename(src))
+            for p in {old, dst} - {""}:
+                if os.path.exists(p):
+                    lib.send_to_trash(p)
+            shutil.move(src, dst)
+            log(f"  new {'music' if kind == 'mp3' else 'video'}: {os.path.basename(dst)}")
+            if e.chart:
+                lib.set_header_tag(e.chart, "MP3" if kind == "mp3" else "VIDEO",
+                                   os.path.basename(dst))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    lib.clear_issue(folder)
+    if "mp3" in new:
+        tag_year_genre(folder, e.artist, e.title, e.year, e.genre, log)
+    if not ("mp3" in new and item.get("generate") and item.get("opts") is not None):
+        return folder
+    status("Generating UltraStar file")
+    from . import pipeline
+    if e.chart and not os.path.exists(e.chart + ".bak"):
+        shutil.copyfile(e.chart, e.chart + ".bak")
+    opts = copy.copy(item["opts"])
+    f_artist, sep, f_title = name.partition(" - ")
+    opts.mp3 = os.path.join(folder, os.path.basename(new["mp3"]))
+    opts.out_dir, opts.lyrics = os.path.dirname(os.path.normpath(folder)), ""
+    opts.artist, opts.title = (f_artist, f_title) if sep else (e.artist, e.title)
     return pipeline.generate(opts, log)
 
 

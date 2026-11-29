@@ -168,6 +168,26 @@ def warn_short_decode(path, decoded_s, log, frac=0.8):
     return False
 
 
+class DamagedAudioError(RuntimeError):
+    """The mp3 can't be (fully) decoded: a chart made from it would be useless."""
+
+
+MIN_AUDIO_S = 5.0
+
+
+def check_decode(path, decoded_s, log):
+    """Stop the run on a damaged mp3.  Going on used to hang: with no audio
+    Demucs and the tempo step got nothing (~0 BPM) and the run never ended."""
+    if warn_short_decode(path, decoded_s, log):
+        raise DamagedAudioError(
+            f"Stopped: {os.path.basename(path)} is damaged (only {decoded_s:.0f} s "
+            "could be decoded). Replace the mp3 and generate again.")
+    if decoded_s < MIN_AUDIO_S:
+        raise DamagedAudioError(
+            f"Stopped: only {decoded_s:.1f} s of audio could be decoded from "
+            f"{os.path.basename(path)}. Replace the mp3 and generate again.")
+
+
 def generate(opts, log=print):
     import librosa
     meta = read_tags(opts.mp3)
@@ -187,7 +207,7 @@ def generate(opts, log=print):
 
     log(f"Loading {opts.mp3}")
     mix, _ = librosa.load(opts.mp3, sr=SR, mono=True)
-    warn_short_decode(opts.mp3, len(mix) / SR, log)
+    check_decode(opts.mp3, len(mix) / SR, log)
     vocals = mix
     work_root = os.path.join(opts.out_dir, ".work")    # Demucs scratch files
     os.makedirs(work_root, exist_ok=True)

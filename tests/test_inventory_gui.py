@@ -208,7 +208,8 @@ def test_ticks_all_none_and_filter_clear(tmp_path, root):
     t.redraw()
 
 
-def test_batch_generate_runs_ticked_songs_in_turn(tmp_path, root, monkeypatch):
+def test_batch_generate_queues_the_ticked_songs_on_the_generator(tmp_path, root, monkeypatch):
+    # the Generator tab's queue runs them one after another (test_main_window_gui)
     from tkinter import messagebox, ttk
     for n in ("A - One", "B - Two"):
         song(tmp_path, n)
@@ -223,15 +224,80 @@ def test_batch_generate_runs_ticked_songs_in_turn(tmp_path, root, monkeypatch):
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: asked.append(a) or True)
     t.check_all(True)
     inv.generate_checked()
-    assert app.generated == ["A - One"] and "REPLACED" in asked[0][1]
-    assert inv.gen_btn.instate(["disabled"])              # busy while the batch runs
-    inv.generation_finished("done")
-    root.after(600, root.quit)
-    root.mainloop()
-    assert app.generated == ["A - One", "B - Two"]
-    inv.generation_finished("done")
-    assert not inv.gen_btn.instate(["disabled"])
+    assert app.generated == ["A - One", "B - Two"] and "REPLACED" in asked[0][1]
+    assert "Added 2 song(s)" in inv.status.cget("text")
+    assert not inv.gen_btn.instate(["disabled"])          # more can be added any time
     assert (tmp_path / "A - One" / "A - One.txt.bak").exists()
+
+
+def test_filter_fields_blanks_and_ranges():
+    a = row("Oasis", "Wonderwall", "1995", "Britpop")
+    b = row("Blur", "Song 2", "", "", cover=False)
+    m = inventory_tab.matches
+    assert m(a, "year=1995") and not m(b, "year=1995")
+    assert m(b, "year=") and not m(a, "year=")            # blank year
+    assert m(a, "genre!=") and m(b, "genre!=rock")
+    assert m(a, "year=1990-1999") and m(a, "year>=1995") and not m(a, "year<1995")
+    assert m(b, "cover=no") and not m(a, "cover=no") and m(a, "cover=yes")
+    assert m(a, "art=oasis -live") and not m(a, "-wonder")
+    assert m(a, "genre=rock|britpop") and m(a, '"wonder"')
+
+
+def test_known_issue_counts_as_missing_music_and_needs_repair():
+    e = library.SongEntry(folder="/lib/A - B", artist="A", title="B", video="v", mp3="m",
+                          chart="t", cover="c", issue="damaged mp3")
+    r = inventory_tab.to_row(e)
+    assert r["mp3"] is False
+    assert inventory_tab.matches(r, [], "Missing music")
+    assert inventory_tab.matches(r, [], "Known issue") and inventory_tab.matches(r, "issue=dam")
+    assert inventory_tab.needs_repair(e) == ["mp3"]
+    ok = library.SongEntry(folder="/lib/C - D", artist="C", title="D", mp3="m")
+    assert inventory_tab.needs_repair(ok) == ["video"]
+    assert not inventory_tab.matches(inventory_tab.to_row(ok), [], "Known issue")
+
+
+def test_library_shows_loading_while_it_is_read(tmp_path, root):
+    from tkinter import ttk
+    song(tmp_path, "A - One")
+    seen = []
+
+    def run_bg(fn, done, failed=None, progress=None):
+        seen.append((inv.table.empty_text, list(inv.table.rows), inv.count.cget("text")))
+        done(fn(progress or (lambda t: None)))
+    app = make_app(root, tmp_path, run_bg=run_bg)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    assert seen[0] == (inventory_tab.LOADING, [], "Loading...")
+    assert len(inv.table.rows) == 1 and inv.table.empty_text != inventory_tab.LOADING
+
+
+def test_repair_queues_missing_video_and_music(tmp_path, root, monkeypatch):
+    from tkinter import messagebox, ttk
+    d = song(tmp_path, "A - One")                        # has music, no video
+    song(tmp_path, "B - Two")
+    (tmp_path / "B - Two" / "B - Two.mp4").write_bytes(b"v")
+    queued = []
+    app = make_app(root, tmp_path, queue_repair=lambda e, need: queued.append(
+        (e.name, need)) or 1)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    inv.table.check_all(True)
+    inv.repair_checked()
+    assert queued == [("A - One", ["video"])]           # B - Two has everything
+    library.set_issue(str(d), "damaged mp3")
+    inv.rescan()
+    queued.clear()
+    inv.repair_checked()
+    assert queued == [("A - One", ["video", "mp3"])]
+    queued.clear()
+    inv.table.select(str(tmp_path / "B - Two"))
+    inv.repair()                                         # on request, even when complete
+    assert queued == [("B - Two", ["video", "mp3"])]
 
 
 def test_batch_delete_confirms_and_trashes_ticked_only(tmp_path, root, monkeypatch):

@@ -97,7 +97,12 @@ FORMAT = ("bv*[vcodec^=avc1][height<=1080]+ba/"
           "b[ext=mp4]/bv*+ba/b")
 
 
-def download(url, stem, progress=lambda msg: None, ffmpeg=None):
+# for watching in the app (Music Search > Watch): smaller, still H.264
+WATCH_FORMAT = ("bv*[vcodec^=avc1][height<=720]+ba/"
+                "b[ext=mp4][height<=720]/bv*[height<=720]+ba/b")
+
+
+def download(url, stem, progress=lambda msg: None, ffmpeg=None, fmt=FORMAT):
     """Download one video to '<stem>.<ext>' (merged to mp4 when possible).
     -> (path, info).  info["vcodec"] tells whether it is H.264."""
     last = {"pct": -10}
@@ -113,7 +118,7 @@ def download(url, stem, progress=lambda msg: None, ffmpeg=None):
         elif d.get("status") == "finished":
             last["pct"] = -10
 
-    opts = {"format": FORMAT, "merge_output_format": "mp4", "noplaylist": True,
+    opts = {"format": fmt, "merge_output_format": "mp4", "noplaylist": True,
             "outtmpl": stem + ".%(ext)s", "progress_hooks": [hook],
             "retries": 3, "fragment_retries": 3, "overwrites": True}
     if ffmpeg:
