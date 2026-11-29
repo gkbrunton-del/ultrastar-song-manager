@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """One command for the test suite.
 
-    python run_tests.py              # quick suite (~10-20 s): everything except accuracy
+    python run_tests.py              # quick suite (about 1-2 min on Windows): all but accuracy
     python run_tests.py full         # quick suite + accuracy on real songs (slow first time)
     python run_tests.py accuracy     # only the real-song accuracy regression
     python run_tests.py cov          # quick suite with a coverage report (pip install pytest-cov)
-    python run_tests.py install-hook # git pre-commit hook: quick suite before every commit
+    python run_tests.py precommit    # what the git hook runs: only what the staged files need
+    python run_tests.py install-hook # git pre-commit hook (runs 'precommit' before every commit)
 
 Anything else on the line goes to pytest, e.g.  python run_tests.py -k lyrics -x
 Exit code is pytest's (0 = all passed)."""
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -24,14 +26,79 @@ MODES = {
 HOOK = """#!/bin/sh
 # installed by: python run_tests.py install-hook   (skip once with: git commit --no-verify)
 cd "$(git rev-parse --show-toplevel)" || exit 1
-echo "pre-commit: running the quick test suite..."
-"{python}" run_tests.py -q -x -p no:cacheprovider
+"{python}" run_tests.py precommit
 status=$?
 if [ $status -ne 0 ]; then
   echo "pre-commit: tests failed - commit stopped. Fix them (or git commit --no-verify)."
 fi
 exit $status
 """
+
+
+# Modules whose output is the chart itself: a change here can move accuracy,
+# so the commit also runs the real-song accuracy check.
+CHART_MODULES = {"align", "audio", "chart", "core", "fill", "lyrics", "metadata", "notes",
+                 "pipeline", "pitch", "transcribe", "gpu"}
+# Test setup / dependencies: anything could break, run the whole quick suite.
+EVERYTHING = re.compile(r"(^|/)(conftest\.py|pytest\.ini|requirements[^/]*\.txt|run_tests\.py"
+                        r"|ultrastar/__init__\.py|tests/baselines/.*)$")
+
+
+def staged_files():
+    r = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMRD"],
+                       cwd=HERE, capture_output=True, text=True)
+    return [f.strip().replace("\\", "/") for f in r.stdout.splitlines() if f.strip()]
+
+
+def tests_using(modules):
+    """Test files that import any of these ultrastar modules (by name)."""
+    hits = []
+    tdir = os.path.join(HERE, "tests")
+    for fn in sorted(os.listdir(tdir)):
+        if not (fn.startswith("test_") and fn.endswith(".py")):
+            continue
+        with open(os.path.join(tdir, fn), encoding="utf-8", errors="replace") as f:
+            src = f.read()
+        used = set(re.findall(r"ultrastar\.(\w+)", src))
+        for names in re.findall(r"from ultrastar(?:\.sources)? import ([^\n(]+|\([^)]*\))",
+                                src):
+            used |= set(re.findall(r"\w+", names))
+        if used & modules:
+            hits.append("tests/" + fn)
+    return hits
+
+
+def plan(files):
+    """-> (pytest args or None to skip, why)."""
+    code = [f for f in files if f.endswith(".py") or EVERYTHING.search(f)]
+    if not code:
+        return None, "no code or test changes"
+    if any(EVERYTHING.search(f) for f in files):
+        return [], "test setup or dependencies changed: quick suite"
+    mods = {os.path.splitext(f.split("/")[-1])[0] for f in code
+            if f.startswith("ultrastar/")}
+    if "ultrastar_maker.py" in code or "compare_ultrastar.py" in code:
+        mods |= {"cli", "compare"}
+    if mods & CHART_MODULES:
+        return ["-m", "accuracy or not accuracy"], (
+            "chart-making code changed (" + ", ".join(sorted(mods & CHART_MODULES)) +
+            "): quick suite + accuracy")
+    tests = set(tests_using(mods)) | {f for f in code if f.startswith("tests/test_")
+                                      and os.path.exists(os.path.join(HERE, f))}
+    if not tests:
+        return [], "changed code has no direct tests: quick suite"
+    return sorted(tests), "only these tests: " + ", ".join(
+        os.path.basename(t) for t in sorted(tests))
+
+
+def precommit():
+    args, why = plan(staged_files())
+    if args is None:
+        print(f"pre-commit: {why} - tests skipped")
+        return 0
+    print(f"pre-commit: {why}")
+    return subprocess.call([sys.executable, "-m", "pytest", "-q", "-x",
+                            "-p", "no:cacheprovider", *args], cwd=HERE)
 
 
 def install_hook():
@@ -55,6 +122,8 @@ def main(argv):
         mode, argv = argv[0], argv[1:]
     elif argv and argv[0] == "install-hook":
         return install_hook()
+    elif argv and argv[0] == "precommit":
+        return precommit()
     elif argv and argv[0] in ("-h", "--help", "help"):
         print(__doc__)
         return 0
