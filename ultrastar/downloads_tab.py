@@ -1,6 +1,6 @@
 """The "Song Downloads" tab: a queue of YouTube links, each made into a song
 folder (video, MP3, silent MP4, cover) and, optionally, an UltraStar chart
-with the UltraStar Editor tab's settings.  Songs run one at a time in a
+with the UltraStar Generator tab's settings.  Songs run one at a time in a
 worker process (batch.process_item); an existing song folder is skipped."""
 import os
 import shutil
@@ -45,7 +45,7 @@ class DownloadsTab:
             row=1, column=1, sticky="new", padx=(10, 0), pady=(6, 0))
         self.gen = tk.BooleanVar(value=True)
         ttk.Checkbutton(add, text="Generate UltraStar File after downloading "
-                        "(uses the UltraStar Editor tab's settings)",
+                        "(uses the UltraStar Generator tab's settings)",
                         variable=self.gen).grid(row=2, column=0, sticky="w", pady=(8, 0))
 
         qf = ttk.LabelFrame(f, text=" Queue ", style="Card.TLabelframe", padding=6)
@@ -305,7 +305,7 @@ class DownloadsTab:
             return
         if self.app.editor_running():
             messagebox.showinfo("UltraStar Maker", "A song is being generated on the "
-                                "UltraStar Editor tab. Start the downloads when it has "
+                                "UltraStar Generator tab. Start the downloads when it has "
                                 "finished.", parent=self.root)
             return
         if not self.app.library():

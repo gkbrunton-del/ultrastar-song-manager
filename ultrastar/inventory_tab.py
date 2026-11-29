@@ -281,7 +281,7 @@ class InventoryTab:
                                 "Wait for it to finish (or stop it) first.", parent=self.root)
             return
         msg = f"Generate a new UltraStar file for\n\n{e.name}\n\nwith the settings on the " \
-              "UltraStar Editor tab?"
+              "UltraStar Generator tab?"
         if e.chart:
             msg += (f"\n\nThis REPLACES the existing chart {os.path.basename(e.chart)}"
                     " (a copy is kept as .bak if there isn't one already).")
@@ -450,7 +450,7 @@ class InventoryTab:
 
     def generate_checked(self):
         """Generate charts for the ticked songs, one after another, with the
-        UltraStar Editor tab's settings."""
+        UltraStar Generator tab's settings."""
         from tkinter import messagebox
         todo = [e for e in self.checked() if e.mp3]
         if not todo:
@@ -462,7 +462,7 @@ class InventoryTab:
             return
         have = [e for e in todo if e.chart]
         msg = (f"Generate new UltraStar files for {len(todo)} ticked song(s), one after "
-               "another, with the settings on the UltraStar Editor tab?")
+               "another, with the settings on the UltraStar Generator tab?")
         if have:
             msg += (f"\n\n{len(have)} of them already have one; it will be REPLACED (a copy "
                     "is kept as .bak if there isn't one already).")
@@ -487,7 +487,7 @@ class InventoryTab:
             self.update_buttons()
 
     def generation_finished(self, kind):
-        """Called by the Editor tab when a run ends ("done", "error", "stopped")."""
+        """Called by the Generator tab when a run ends ("done", "error", "stopped")."""
         if not self.gen_total:
             return                              # a single song, not a ticked batch
         if kind == "stopped":

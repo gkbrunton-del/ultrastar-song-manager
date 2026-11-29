@@ -116,7 +116,7 @@ def test_main_window_opens_scans_library_switches_theme_and_closes(
         seen["mode"] = (before, theme.mode(), theme.load_mode())
 
     run_main_window(monkeypatch, check)
-    assert seen["tabs"] == ["UltraStar Inventory", "UltraStar Editor", "Song Downloads"]
+    assert seen["tabs"] == ["UltraStar Inventory", "UltraStar Generator", "Song Downloads"]
     before, after, saved = seen["mode"]
     assert after != before and saved == after
 

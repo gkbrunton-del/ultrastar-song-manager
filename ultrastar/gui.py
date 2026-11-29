@@ -28,7 +28,7 @@ def expected_chart(out_dir, mp3, artist, title):
 
 
 def build_editor(parent, root, app):
-    """The UltraStar Editor tab: song fields, settings, Generate/Stop, Chart
+    """The UltraStar Generator tab: song fields, settings, Generate/Stop, Chart
     Editor and Preview Song, and the log (the whole window before the tabs).
     -> namespace the other tabs use (load_song, generate, running, ...)."""
     import tkinter as tk
@@ -447,7 +447,7 @@ def run_gui():
     nb = ttk.Notebook(outer)
     nb.pack(fill="both", expand=True, pady=(10, 0))
     tabs = {}
-    for key, text in (("inv", "UltraStar Inventory"), ("ed", "UltraStar Editor"),
+    for key, text in (("inv", "UltraStar Inventory"), ("ed", "UltraStar Generator"),
                       ("dl", "Song Downloads")):
         tabs[key] = ttk.Frame(nb, padding=(12, 0, 12, 8))
         nb.add(tabs[key], text=f"  {text}  ")
