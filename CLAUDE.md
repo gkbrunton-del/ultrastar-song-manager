@@ -7,6 +7,7 @@ the GPU/CUDA setup and the project history).
 ## Run
 
 ```
+run.bat [same options]                            # double-click: GUI with the venv active
 python ultrastar_maker.py                         # GUI
 python ultrastar_maker.py song.mp3 [options]      # CLI (python -m ultrastar ... is the same)
 python ultrastar_maker.py --edit chart.txt [--ref Good.txt]  # Chart Editor (--preview works too)
