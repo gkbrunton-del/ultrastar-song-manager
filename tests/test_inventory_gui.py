@@ -358,3 +358,70 @@ def test_one_selected_song_bar_and_busy_songs_are_protected(tmp_path, root, monk
     inv.delete_any()
     assert len(trashed) == 2 and a not in trashed
     assert "left out" in inv.status.cget("text")
+
+
+def _inventory(tmp_path, root, **kw):
+    from tkinter import ttk
+    app = make_app(root, tmp_path, **kw)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    root.update()
+    inv.rescan()
+    root.update()
+    return app, inv
+
+
+def test_health_check_lists_problems_selects_and_fixes(tmp_path, root, monkeypatch):
+    from tkinter import messagebox
+    song(tmp_path, "Oasis - Wonderwall")
+    song(tmp_path, "Blur - Song 2", chart=False)
+    app, inv = _inventory(tmp_path, root)
+    inv.health_btn.invoke()
+    root.update()
+    dlg = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)][-1]
+    assert dlg.title() == "Library Health Check"
+    hd = inv._health_dialog
+    probs = list(hd.problems.values())
+    assert any(p.text == "no UltraStar file" for p in probs)
+    assert any(p.fix == "preview" for p in probs)
+    hd.tick_btn.invoke()                              # nothing picked: every listed song
+    assert len(inv.table.checked) == 2
+    inv.query.set("health=preview")
+    inv.refilter()
+    assert [r["title"] for r in inv.table.rows] == ["Wonderwall"]
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    hd.fix_btn.invoke()
+    root.update()
+    assert "#PREVIEWSTART" in open(tmp_path / "Oasis - Wonderwall" / "Oasis - Wonderwall.txt",
+                                   encoding="utf-8").read()
+    assert not any(p.fix for p in hd.problems.values())
+    dlg.destroy()
+
+
+def test_confidence_column_and_backups_dialog(tmp_path, root, monkeypatch):
+    from tkinter import messagebox
+
+    from ultrastar import backups
+    d = song(tmp_path, "Oasis - Wonderwall")
+    chart = str(d / "Oasis - Wonderwall.txt")
+    backups.make_backup(chart, "before Generate")
+    open(chart, "w", encoding="utf-8").write("#TITLE:Wonderwall\n#ARTIST:Oasis\n#BPM:300\n"
+                                             ": 0 1 1 new\nE\n")
+    app, inv = _inventory(tmp_path, root)
+    r = inv.table.rows[0]
+    assert r["conf"] is None and inv.table.cell_tip(r, "conf") == ""
+    assert "agreement" in inv.table.head_tips["conf"]
+    inv.table.select(r["id"])
+    inv.table.checked = {r["id"]}
+    inv.update_buttons()
+    assert not inv.buttons["Backups..."].instate(["disabled"])
+    inv.buttons["Backups..."].invoke()
+    root.update()
+    bd = inv._backup_dialog
+    assert bd.tree.get_children() == ("0",)
+    bd.tree.selection_set("0")
+    bd._buttons()
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    bd.restore_btn.invoke()
+    assert ": 0 1 1 x" in open(chart, encoding="utf-8").read()

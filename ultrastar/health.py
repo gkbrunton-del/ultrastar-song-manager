@@ -1,0 +1,217 @@
+"""Library health check: problems in song folders that UltraStar would trip
+over (or that make a song sing badly), each with a severity and, where it is
+safe, a fix.
+
+    problems = check_song(entry)            # [Problem]
+    report = check_library(entries)         # {folder: [Problem]} (+ duplicates)
+    fix(problem)                            # -> text of what was done
+
+Severities: "error" (the song won't load or play right), "warning" (it plays
+but something is off), "info" (worth knowing, e.g. no preview start).
+Fixable: missing #PREVIEWSTART/#MEDLEY tags (the first chorus), a chart that
+isn't UTF-8 (rewritten as UTF-8 with #ENCODING dropped), notes out of order.
+Every fix backs the chart up first (backups.py).  No Tk."""
+import os
+import re
+from dataclasses import dataclass
+
+SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
+FILE_TAGS = ("MP3", "COVER", "BACKGROUND", "VIDEO")
+LOW_CONFIDENCE = 65
+
+
+@dataclass
+class Problem:
+    folder: str
+    severity: str
+    text: str
+    fix: str = ""          # "", "preview", "utf8", "sort"
+    chart: str = ""
+
+    @property
+    def name(self):
+        return os.path.basename(self.folder)
+
+
+def _decode(raw):
+    try:
+        return raw.decode("utf-8-sig"), True
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace"), False
+
+
+def audio_length(path):
+    try:
+        import mutagen
+        f = mutagen.File(path)
+        return float(f.info.length) if f is not None and f.info else None
+    except Exception:
+        return None
+
+
+def _chart_problems(e, add):
+    try:
+        with open(e.chart, "rb") as f:
+            raw = f.read()
+    except OSError as err:
+        add("error", f"can't read the UltraStar file: {err}")
+        return
+    text, utf8 = _decode(raw)
+    hdr, notes, has_end, bad_lines = {}, [], False, 0
+    for ln in text.splitlines():
+        s = ln.rstrip("\r")
+        if s.startswith("#"):
+            k, _, v = s[1:].partition(":")
+            hdr.setdefault(k.strip().upper(), v.strip())
+        elif len(s) > 2 and s[0] in ":*FRG" and s[1] == " ":
+            p = s.split(" ", 4)
+            try:
+                notes.append((int(p[1]), int(p[2]), int(p[3])))
+            except (ValueError, IndexError):
+                bad_lines += 1
+        elif s.strip() == "E":
+            has_end = True
+            break
+    if not utf8:
+        add("warning", "the UltraStar file isn't UTF-8 (accents may show wrong)", "utf8")
+    try:
+        bpm = float(hdr.get("BPM", "").replace(",", "."))
+        if bpm <= 0:
+            raise ValueError
+    except ValueError:
+        add("error", f"#BPM is missing or not a number ({hdr.get('BPM', '')!r})")
+        bpm = None
+    try:
+        gap = float((hdr.get("GAP") or "0").replace(",", "."))
+    except ValueError:
+        add("error", f"#GAP is not a number ({hdr.get('GAP')!r})")
+        gap = 0.0
+    if not notes:
+        add("error", "the UltraStar file has no notes")
+        return
+    if bad_lines:
+        add("warning", f"{bad_lines} note line(s) can't be read")
+    if not has_end:
+        add("warning", "no 'E' line at the end of the notes")
+    if any(b < a for (a, _, _), (b, _, _) in zip(notes, notes[1:])):
+        add("warning", "notes are out of order", "sort")
+    else:
+        overlaps = sum(1 for (a, la, _), (b, _, _) in zip(notes, notes[1:]) if b < a + la)
+        if overlaps:
+            add("warning", f"{overlaps} note(s) overlap the next one")
+    if any(l <= 0 for _, l, _ in notes):
+        add("warning", "notes with no length")
+    duet = re.search(r"(?m)^P[12]\s*$", text)
+    if "RELATIVE" not in hdr and not duet and not (
+            hdr.get("PREVIEWSTART") or hdr.get("MEDLEYSTARTBEAT")):
+        add("info", "no #PREVIEWSTART / medley (song menu preview starts at the beginning)",
+            "preview")
+    for k in FILE_TAGS:
+        v = hdr.get(k)
+        if v and not os.path.isfile(os.path.join(e.folder, v)):
+            add("error" if k == "MP3" else "warning", f"#{k} names {v}, which isn't there")
+    if bpm and e.mp3 and hdr.get("RELATIVE", "").lower() not in ("yes", "true", "1"):
+        length = audio_length(e.mp3)
+        end = gap / 1000 + max(a + l for a, l, _ in notes) * 15 / bpm
+        if length and end > length + 1:
+            add("error", f"notes run to {end:.0f} s but the music is only {length:.0f} s long")
+
+
+def check_song(e):
+    """Problems of one library.SongEntry."""
+    out = []
+
+    def add(sev, text, fix=""):
+        out.append(Problem(e.folder, sev, text, fix, e.chart))
+    if e.issue:
+        add("error", f"known issue: {e.issue}")
+    if not e.mp3:
+        add("error", "no music file")
+    if not e.chart:
+        add("error" if e.mp3 else "warning", "no UltraStar file")
+    else:
+        _chart_problems(e, add)
+        if e.confidence is not None and e.confidence < LOW_CONFIDENCE \
+                and "edited since" not in e.confidence_note:
+            add("info", f"low confidence ({e.confidence}) and never edited: worth a look in "
+                        "the Chart Editor")
+    try:
+        left = [f for f in os.listdir(e.folder) if f.endswith((".tmp", ".restore", ".part"))]
+    except OSError:
+        left = []
+    if left:
+        add("info", f"leftover file(s) from an interrupted save: {', '.join(left[:3])}")
+    return out
+
+
+def duplicates(entries):
+    """Songs that are in the library twice (tidied names, songmatch)."""
+    from .songmatch import norm_artist, norm_title
+    seen = {}
+    for e in entries:
+        key = (norm_artist(e.artist), norm_title(e.title))
+        if all(key):
+            seen.setdefault(key, []).append(e)
+    out = []
+    for group in seen.values():
+        if len(group) > 1:
+            names = ", ".join(x.name for x in group)
+            for x in group:
+                out.append(Problem(x.folder, "info", f"maybe in the library twice: {names}",
+                                   "", x.chart))
+    return out
+
+
+def check_library(entries, progress=None):
+    """{folder: [Problem]} for songs with problems, worst first in each."""
+    report = {}
+    for i, e in enumerate(entries):
+        if progress and i % 25 == 0:
+            progress(i, len(entries))
+        ps = check_song(e)
+        if ps:
+            report[e.folder] = ps
+    for p in duplicates(entries):
+        report.setdefault(p.folder, []).append(p)
+    for ps in report.values():
+        ps.sort(key=lambda p: SEVERITY_ORDER[p.severity])
+    return report
+
+
+def summary(report):
+    """'12 songs with problems: 3 errors, 9 warnings, 20 notes'."""
+    ps = [p for v in report.values() for p in v]
+    if not ps:
+        return "No problems found"
+    n = {s: sum(p.severity == s for p in ps) for s in SEVERITY_ORDER}
+    return (f"{len(report)} song(s) with problems: {n['error']} error(s), "
+            f"{n['warning']} warning(s), {n['info']} note(s)")
+
+
+def fix(p):
+    """Apply a problem's fix.  -> what was done (text); raises on failure."""
+    from . import library
+    from .backups import make_backup
+    if p.fix == "preview":
+        got = library.add_preview_medley(p.chart)
+        if not got:
+            return "nothing to add"
+        return "added " + ", ".join(f"#{k}" for k in got)
+    if p.fix == "utf8":
+        with open(p.chart, "rb") as f:
+            text, utf8 = _decode(f.read())
+        if utf8:
+            return "already UTF-8"
+        lines = [ln for ln in text.splitlines() if not ln.upper().startswith("#ENCODING:")]
+        make_backup(p.chart, "before converting to UTF-8")
+        with open(p.chart, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        return "rewritten as UTF-8"
+    if p.fix == "sort":
+        from .chartdoc import ChartDoc
+        doc = ChartDoc(p.chart)                  # sorts the notes on load
+        if doc.read_only:
+            raise ValueError(doc.read_only)
+        doc.save()
+        return "notes put in order"
+    raise ValueError("no automatic fix for this")
