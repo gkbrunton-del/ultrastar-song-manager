@@ -1,0 +1,256 @@
+"""UltraStar .txt charts: line tidying, golden notes, writing and reading."""
+import os
+import re
+
+import numpy as np
+
+from .core import BEAT_NUM
+
+
+def _words_of(line_notes):
+    """Split one line's notes into words: [[note, ...], ...]."""
+    words = []
+    for i, n in enumerate(line_notes):
+        t = n.text
+        if i == 0 or (t.startswith(" ") and t.strip() not in ("~", "-")):
+            words.append([n])
+        else:
+            words[-1].append(n)
+    return words
+
+
+def _norm_line(line_notes):
+    return re.sub(r"[^a-z0-9 ]", "", "".join(
+        n.text for n in line_notes if n.text.strip() not in ("~", "-")).lower()).strip()
+
+
+def group_lines(notes):
+    """Consecutive notes sharing a line id -> [[note, ...], ...] in order."""
+    out = []
+    for n in notes:
+        if out and out[-1][-1].line == n.line:
+            out[-1].append(n)
+        else:
+            out.append([n])
+    return out
+
+
+def mark_golden(notes, target=0.07, title=""):
+    """Golden notes the way hand-made charts use them: a few phrase-ending
+    runs (usually the last 1-3 words of a line) on the hard or memorable bits,
+    spread over the song, worth roughly 10-15% of the score.
+
+    Golden beats score double, so `target` = 7% of sung beats gives about
+    13% of the points.  Phrases are ranked by long held notes, high pitch,
+    big leaps, melisma and hook lines (repeated lines / the song title); no two
+    neighbouring lines and no repeated lyric line is picked twice."""
+    for n in notes:
+        if n.kind == "*":
+            n.kind = ":"
+    lines = group_lines(notes)
+    sung = [n for n in notes if n.kind in ":*"]
+    total = sum(n.b1 - n.b0 for n in sung)
+    if not lines or total <= 0:
+        return 0
+    lens = sorted(n.b1 - n.b0 for n in sung)
+    med_len = max(lens[len(lens) // 2], 1)
+    ps = np.array([n.pitch for n in sung], dtype=float)
+    p_med, p_sd = float(np.median(ps)), float(np.std(ps)) or 1.0
+    texts = [_norm_line(l) for l in lines]
+    counts = {}
+    for t in texts:
+        counts[t] = counts.get(t, 0) + 1
+    title_words = {w for w in re.sub(r"[^a-z0-9 ]", "", title.lower()).split() if len(w) > 2}
+
+    cands = []
+    cap = max(0.2 * target * total, 8)            # no single phrase eats the budget
+    for li, ln in enumerate(lines):
+        words = [[n for n in w if n.kind == ":"] for w in _words_of(ln)]
+        words = [w for w in words if w]
+        if len(words) < 2:                        # lone ad-libs make poor golden lines
+            continue
+        pw = []                                   # trailing words of the line
+        for w in reversed(words):
+            if pw and sum(n.b1 - n.b0 for x in [w] + pw for n in x) > cap:
+                break
+            pw.insert(0, w)
+            notes_n = sum(len(x) for x in pw)
+            beats = sum(n.b1 - n.b0 for x in pw for n in x)
+            if (notes_n >= 3 and beats >= 6) or len(pw) >= 3 or notes_n >= 8:
+                break
+        phrase = [n for w in pw for n in w]
+        if sum(n.b1 - n.b0 for n in phrase) > 2 * cap:
+            continue
+        beats = sum(n.b1 - n.b0 for n in phrase)
+        held = max(n.b1 - n.b0 for n in phrase) / med_len
+        high = (np.mean([n.pitch for n in phrase]) - p_med) / p_sd
+        jump = max([abs(a.pitch - b.pitch) for a, b in zip(phrase, phrase[1:])] or [0])
+        melisma = sum(1 for n in phrase if n.text.strip() == "~")
+        hook = (counts[texts[li]] >= 2) + bool(title_words & set(texts[li].split()))
+        score = (0.5 * min(held, 4) + 0.7 * max(high, 0) + 0.15 * min(jump, 7)
+                 + 0.3 * min(melisma, 3) + 0.8 * hook)
+        cands.append((score, li, phrase, beats))
+    cands.sort(key=lambda c: -c[0])
+    picked, used_text, got = set(), set(), 0
+    for score, li, phrase, beats in cands:
+        if got >= target * total:
+            break
+        if li - 1 in picked or li + 1 in picked or texts[li] in used_text:
+            continue
+        if got + beats > target * total * 1.3 and got > 0:
+            continue
+        for n in phrase:
+            n.kind = "*"
+        picked.add(li)
+        used_text.add(texts[li])
+        got += beats
+    return len(picked)
+
+
+def tidy_lines(notes, max_words=8, min_words=3):
+    """Renumber lines in order, fold ad-lib 'lines' that sit inside another
+    line back into it, and split lines longer than `max_words` words at the
+    most natural point (a pause or a comma, near the middle)."""
+    lines = group_lines(notes)
+    merged = []
+    for i, ln in enumerate(lines):
+        if (merged and i + 1 < len(lines) and lines[i + 1][0].line == merged[-1][0].line
+                and ln[0].line != merged[-1][0].line):
+            for n in ln:                          # ad-lib in the middle of a line
+                n.line = merged[-1][0].line
+                if n is ln[0] and not n.text.startswith(" ") and n.text.strip() != "~":
+                    n.text = " " + n.text
+            merged[-1].extend(ln)
+        elif merged and ln[0].line == merged[-1][0].line:
+            merged[-1].extend(ln)
+        else:
+            merged.append(list(ln))
+
+    def split(ln):
+        words = _words_of(ln)
+        if len(words) <= max_words:
+            return [ln]
+        best, best_i = None, None
+        for i in range(min_words, len(words) - min_words + 1):
+            prev, nxt = words[i - 1], words[i]
+            pause = nxt[0].t0 - prev[-1].t1
+            comma = prev[-1].text.rstrip().endswith((",", ";", ":", "!", "?")) or any(
+                n.text.rstrip().endswith((",", ";", ":", "!", "?")) for n in prev)
+            balance = abs(i - len(words) / 2) / len(words)
+            sc = 4 * min(pause, 1.0) + 1.5 * comma - 2 * balance
+            if best is None or sc > best:
+                best, best_i = sc, i
+        if best_i is None:
+            return [ln]
+        a = [n for w in words[:best_i] for n in w]
+        b = [n for w in words[best_i:] for n in w]
+        return split(a) + split(b)
+
+    out_lines = [part for ln in merged for part in split(ln)]
+    for li, ln in enumerate(out_lines):
+        for n in ln:
+            n.line = li
+        if ln[0].text.startswith(" "):
+            ln[0].text = ln[0].text.lstrip()
+    return len(out_lines)
+
+
+HEADER_ORDER = ("TITLE", "ARTIST", "LANGUAGE", "EDITION", "GENRE", "YEAR", "CREATOR",
+                "MP3", "COVER", "BACKGROUND", "VIDEO", "VIDEOGAP", "START", "END",
+                "PREVIEWSTART", "BPM", "GAP")
+
+
+def write_txt(path, opts, notes, bpm, gap_ms, mp3_name, meta):
+    hdr = {"TITLE": opts.title, "ARTIST": opts.artist,
+           "LANGUAGE": meta.get("language", "English"),
+           "GENRE": meta.get("genre"), "YEAR": meta.get("year"),
+           "MP3": mp3_name, "BPM": f"{bpm:.2f}", "GAP": str(gap_ms)}
+    for k, v in (meta.get("tags") or {}).items():   # carried-over / detected tags
+        if v and not hdr.get(k.upper()):
+            hdr[k.upper()] = v
+    lines = [f"#{k}:{hdr[k]}" for k in HEADER_ORDER if hdr.get(k)]
+    cur = notes[0].line
+    for i, n in enumerate(notes):
+        if n.line != cur:
+            prev = notes[i - 1]
+            lines.append(f"- {(prev.b1 + n.b0) // 2}")
+            cur = n.line
+        lines.append(f"{n.kind} {n.b0} {n.b1 - n.b0} {n.pitch} {n.text}")
+    lines.append("E")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def read_header(path):
+    """#TAG:value pairs of an UltraStar chart, or None if it isn't one."""
+    hdr = {}
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(64 * 1024)
+    except OSError:
+        return None
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")
+    for ln in text.splitlines():
+        if ln.startswith("#"):
+            k, _, v = ln[1:].partition(":")
+            hdr[k.strip().upper()] = v.strip()
+        elif ln.strip():
+            break
+    return hdr if "BPM" in hdr and "TITLE" in hdr else None
+
+
+def load_ultrastar(path):
+    """Read an UltraStar .txt -> dict(notes, lines, mp3, title, end)."""
+    hdr, notes, breaks = {}, [], []
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:          # older charts are often Windows-1252
+        text = raw.decode("cp1252", errors="replace")
+    for ln in text.splitlines():
+        if ln.startswith("#"):
+            k, _, v = ln[1:].partition(":")
+            hdr[k.strip().upper()] = v.strip()
+        elif len(ln) > 2 and ln[0] in ":*FRG" and ln[1] == " ":
+            p = ln.split(" ", 4)
+            if len(p) >= 4:
+                try:
+                    notes.append((p[0], int(p[1]), int(p[2]), int(p[3]),
+                                  p[4] if len(p) > 4 else ""))
+                except ValueError:
+                    pass
+        elif ln.startswith("-") and len(ln.split()) >= 2:
+            try:
+                breaks.append(int(ln.split()[1]))
+            except ValueError:
+                pass
+        elif ln.strip() == "E":
+            break
+    if not hdr.get("BPM"):
+        raise ValueError(f"{os.path.basename(path)} has no #BPM line - not an UltraStar chart?")
+    bpm = float(hdr["BPM"].replace(",", "."))
+    gap = float(hdr.get("GAP", "0").replace(",", ".")) / 1000.0
+    bl = BEAT_NUM / bpm
+    out = [dict(kind=k, start=gap + b * bl, end=gap + (b + l) * bl, pitch=p, text=t)
+           for k, b, l, p, t in notes]
+    cuts = [gap + b * bl for b in breaks]
+    lines, cur, ci = [], [], 0
+    for n in out:
+        while ci < len(cuts) and n["start"] >= cuts[ci] and cur:
+            lines.append(cur)
+            cur, ci = [], ci + 1
+        cur.append(n)
+    if cur:
+        lines.append(cur)
+    line_info = [(l[0]["start"], l[-1]["end"],
+                  "".join(n["text"] for n in l if n["text"].strip() != "~").strip())
+                 for l in lines]
+    mp3 = hdr.get("MP3") or hdr.get("AUDIO") or ""
+    if mp3:
+        mp3 = os.path.join(os.path.dirname(os.path.abspath(path)), mp3)
+    return dict(notes=out, lines=line_info, cuts=cuts, mp3=mp3,
+                end=max((n["end"] for n in out), default=0.0))

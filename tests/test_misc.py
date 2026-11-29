@@ -1,0 +1,196 @@
+"""Handoff section 8, items 7-8, plus the chart loader and the CLI wiring."""
+import subprocess
+
+import sys
+
+import pytest
+
+from ultrastar import audio, chart as ch, cli, core, metadata, pipeline
+
+
+# --------------------------------------------------------------- 7. title ---
+@pytest.mark.parametrize("title", ["Oasis - The masterplan", "Oasis – The masterplan",
+                                   "Oasis — The masterplan", "oasis - The masterplan",
+                                   "OASIS-The masterplan", "The masterplan"])
+def test_clean_title(title):
+    assert metadata.clean_title("Oasis", title) == "The masterplan"
+
+
+def test_clean_title_keeps_title_that_is_only_artist():
+    assert metadata.clean_title("Oasis", "Oasis") == "Oasis"
+
+
+# ------------------------------------------------------ 8. demucs fallback ---
+def test_separate_vocals_gpu_failure_falls_back_to_cpu(tmp_path, monkeypatch):
+    monkeypatch.setattr(audio, "_torch_cuda_status", lambda: (True, "torch test"))
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if "cuda" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "CUDA out of memory")
+        out = tmp_path / "htdemucs" / "song"
+        out.mkdir(parents=True)
+        (out / "vocals.wav").write_bytes(b"RIFF")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(audio.subprocess, "run", fake_run)
+    logs = []
+    res = audio.separate_vocals("song.mp3", str(tmp_path), logs.append)
+    assert res and res.endswith("vocals.wav")
+    assert len(calls) == 2 and "cuda" in calls[0] and "cpu" in calls[1]
+    assert "--segment" in calls[0]
+    assert any("GPU failed" in m for m in logs)
+
+
+def test_separate_vocals_without_cuda_goes_straight_to_cpu(tmp_path, monkeypatch):
+    monkeypatch.setattr(audio, "_torch_cuda_status", lambda: (False, "torch cpu"))
+    calls = []
+    monkeypatch.setattr(audio.subprocess, "run", lambda cmd, **kw: calls.append(cmd)
+                        or subprocess.CompletedProcess(cmd, 1, "", "boom"))
+    assert audio.separate_vocals("song.mp3", str(tmp_path), lambda m: None) is None
+    assert len(calls) == 1 and "cpu" in calls[0]
+
+
+# ------------------------------------------------------ chart loader (preview) ---
+CHART = """﻿#TITLE:The masterplan
+#ARTIST:Oasis
+#MP3:Oasis - The masterplan.mp3
+#BPM:300,5
+#GAP:1500
+: 0 4 12 Dear
+: 4 2 14  friend
+- 8
+* 10 8 16 Hey
+F 20 2 0  rap
+E
+: 99 1 1 ignored after E
+"""
+
+
+def test_load_ultrastar(tmp_path):
+    p = tmp_path / "chart.txt"
+    p.write_text(CHART, encoding="utf-8")
+    c = ch.load_ultrastar(str(p))
+    assert [n["text"] for n in c["notes"]] == ["Dear", " friend", "Hey", " rap"]
+    bl = 15 / 300.5                                   # BOM, comma decimal BPM
+    assert c["notes"][2]["start"] == pytest.approx(1.5 + 10 * bl)
+    assert c["notes"][2]["end"] == pytest.approx(1.5 + 18 * bl)
+    assert c["cuts"] == [pytest.approx(1.5 + 8 * bl)]
+    assert [l[2] for l in c["lines"]] == ["Dear friend", "Hey rap"]
+    assert c["mp3"].endswith("Oasis - The masterplan.mp3")
+
+
+def test_load_ultrastar_cp1252_and_missing_bpm(tmp_path):
+    p = tmp_path / "old.txt"
+    p.write_bytes("#TITLE:Caf\xe9\n#BPM:200\n#GAP:0\n: 0 2 3 caf\xe9\nE\n".encode("cp1252"))
+    assert ch.load_ultrastar(str(p))["notes"][0]["text"] == "café"
+    bad = tmp_path / "bad.txt"
+    bad.write_text("just some lyrics\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="#BPM"):
+        ch.load_ultrastar(str(bad))
+
+
+# -------------------------------------------------------------------- CLI ---
+def run_main(monkeypatch, *argv):
+    monkeypatch.setattr(sys, "argv", ["ultrastar_maker.py", *argv])
+    return cli.main()
+
+
+def test_cli_flags_reach_options(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "generate", lambda o, log=print: seen.append(o) or "x.txt")
+    run_main(monkeypatch, "song.mp3", "--no-synced", "--no-snap")
+    run_main(monkeypatch, "song.mp3")
+    assert (seen[0].use_synced, seen[0].snap_key) == (False, False)
+    assert (seen[1].use_synced, seen[1].snap_key) == (True, True)
+
+
+def test_cli_preview_existing_file(monkeypatch):
+    got = []
+    monkeypatch.setattr(cli, "show_preview", lambda c, ref=None, master=None: got.append((c, ref)))
+    monkeypatch.setattr(cli, "generate", lambda *a, **k: pytest.fail("must not generate"))
+    run_main(monkeypatch, "--preview", "a.txt", "--ref", "good.txt")
+    assert got == [("a.txt", "good.txt")]
+
+
+def test_cli_generate_then_preview(monkeypatch):
+    got = []
+    monkeypatch.setattr(cli, "show_preview", lambda c, ref=None, master=None: got.append((c, ref)))
+    monkeypatch.setattr(cli, "generate", lambda o, log=print: "out/x.txt")
+    run_main(monkeypatch, "song.mp3", "--preview")
+    assert got == [("out/x.txt", None)]
+
+
+def test_cli_without_mp3_or_preview_errors(monkeypatch):
+    with pytest.raises(SystemExit):
+        run_main(monkeypatch, "--no-snap")
+
+
+# --------------------------------------------------- generate() option wiring ---
+def test_no_synced_ignores_lrc_timestamps(tmp_path, monkeypatch):
+    """--no-synced must drop the windows of a user .lrc before alignment."""
+    lrc = tmp_path / "l.lrc"
+    lrc.write_text("[00:01.00]a b\n[00:03.00]c d\n[00:05.00]e f\n[00:07.00]g h\n",
+                   encoding="utf-8")
+    got = {}
+
+    class Stop(Exception):
+        pass
+
+    def fake_align(lines, asr, act, end, extras, windows, log):
+        got["windows"] = windows
+        raise Stop
+
+    import types
+    import numpy as np
+    fake_librosa = types.SimpleNamespace(load=lambda *a, **k: (np.zeros(core.SR * 10), core.SR))
+    monkeypatch.setitem(sys.modules, "librosa", fake_librosa)
+    monkeypatch.setattr(pipeline, "read_tags", lambda p: {})
+    monkeypatch.setattr(pipeline, "estimate_bpm", lambda *a: 300.0)
+    n = 1000
+    monkeypatch.setattr(pipeline, "track_pitch", lambda y, log: (np.arange(n) * core.HOP_S,
+                                                            np.full(n, 60.0), np.ones(n, bool)))
+    monkeypatch.setattr(pipeline, "activity_mask", lambda *a: None)
+    monkeypatch.setattr(pipeline, "transcribe", lambda *a, **k: [core.Word("a", 1, 1.2)])
+    monkeypatch.setattr(pipeline, "align_lyrics", fake_align)
+    for synced in (True, False):
+        o = core.Options(mp3=str(tmp_path / "A - T.mp3"), lyrics=str(lrc), use_demucs=False,
+                       use_synced=synced, out_dir=str(tmp_path))
+        with pytest.raises(Stop):
+            pipeline.generate(o, log=lambda m: None)
+        assert (got["windows"] is not None) == synced
+
+
+def test_cli_keep_backing(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "generate", lambda o, log=print: seen.append(o) or "x.txt")
+    run_main(monkeypatch, "song.mp3", "--keep-backing")
+    run_main(monkeypatch, "song.mp3")
+    assert seen[0].keep_backing is True and seen[1].keep_backing is False
+
+
+def test_vocals_cache_roundtrip(tmp_path):
+    import os
+    import numpy as np
+    import soundfile as sf
+    from ultrastar import pipeline
+    mp3 = tmp_path / "Artist - Song.mp3"
+    mp3.write_bytes(b"x" * 100)
+    p1 = pipeline.vocals_cache_path(str(mp3), str(tmp_path))
+    assert p1.startswith(str(tmp_path / ".cache")) and p1.endswith(".vocals.flac")
+    src = tmp_path / "vocals.wav"
+    sf.write(str(src), np.zeros(2205), 22050)
+    pipeline.save_vocals_cache(str(src), p1, print)
+    assert os.path.isfile(p1)
+    mp3.write_bytes(b"y" * 200)                  # a different file: new key
+    assert pipeline.vocals_cache_path(str(mp3), str(tmp_path)) != p1
+
+
+def test_punctuation_only_whisper_words_are_not_kept():
+    from ultrastar import align
+    from ultrastar.core import Word
+    asr = [Word("a", 1.0, 1.3, prob=0.9), Word("..", 2.0, 2.3, prob=0.9),
+           Word("b", 3.0, 3.3, prob=0.9)]
+    words = align.align_lyrics([["a", "b"]], asr, None, 10.0)
+    assert [w.text for w in words] == ["a", "b"]

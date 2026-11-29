@@ -1,0 +1,131 @@
+"""Download music videos with yt-dlp (https://github.com/yt-dlp/yt-dlp), for
+the user's own karaoke library.  No cookies, logins or restriction bypassing.
+
+    entries = list_entries(url, playlist=True)   # [{"url", "title", "uploader"}]
+    path, info = download(url, "C:/.../.work/dl_1/video", progress=print)
+"""
+import re
+import urllib.parse
+
+# names YouTube channels/titles add around the song name
+_NOISE = re.compile(
+    r"\s*[\(\[\{](?:[^\)\]\}]*?\b(?:official|video|audio|lyrics?|lyric video|hd|hq|4k|"
+    r"remaster(?:ed)?|visuali[sz]er|music video|mv|live|explicit|clean|full song|"
+    r"high quality|with lyrics)\b[^\)\]\}]*)[\)\]\}]", re.IGNORECASE)
+_TAIL = re.compile(r"\s*(?:\||//|•)\s.*$")
+_DASH = re.compile(r"\s+[-\u2013\u2014]\s+|\s*[\u2013\u2014]\s*")
+
+
+def has_playlist(url):
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    return "list" in q
+
+
+def is_playlist_only(url):
+    p = urllib.parse.urlparse(url)
+    return has_playlist(url) and "v" not in urllib.parse.parse_qs(p.query) \
+        and not p.netloc.endswith("youtu.be")
+
+
+def single_video_url(url):
+    """The link without its playlist part (just the one video)."""
+    p = urllib.parse.urlparse(url)
+    q = [(k, v) for k, v in urllib.parse.parse_qsl(p.query)
+         if k not in ("list", "index", "start_radio", "pp")]
+    return urllib.parse.urlunparse(p._replace(query=urllib.parse.urlencode(q)))
+
+
+def artist_title_from_video(title, uploader=""):
+    """Best guess at (artist, title) from a video's title, e.g.
+    'Oasis - Wonderwall (Official Video)' -> ('Oasis', 'Wonderwall').
+    Without a dash the channel name is used as the artist
+    ('OasisVEVO' -> 'Oasis', 'Oasis - Topic' -> 'Oasis')."""
+    t = (title or "").strip()
+    t = _TAIL.sub("", t)
+    for _ in range(3):
+        t = _NOISE.sub("", t)
+    t = re.sub(r"\s*\b(?:official (?:music )?video|official audio|lyric video|lyrics)\s*$",
+               "", t, flags=re.IGNORECASE)
+    t = t.replace("\u201c", '"').replace("\u201d", '"')
+    parts = _DASH.split(t, maxsplit=1)
+    if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+        artist, song = parts
+    else:
+        up = re.sub(r"\s*-\s*Topic$", "", uploader or "", flags=re.IGNORECASE)
+        up = re.sub(r"(?i)vevo$", "", up).strip()
+        artist, song = up, t
+    song = song.strip().strip('"\'').strip()
+    song = re.sub(r"\s+", " ", song)
+    return re.sub(r"\s+", " ", artist).strip(), song
+
+
+def _ydl(opts=None):
+    import yt_dlp
+    base = {"quiet": True, "no_warnings": True, "noprogress": True}
+    base.update(opts or {})
+    return yt_dlp.YoutubeDL(base)
+
+
+def list_entries(url, playlist=False):
+    """Videos behind a link: [{"url", "title", "uploader", "id"}].  With
+    playlist=False only the linked video (its playlist part is ignored)."""
+    if not playlist:
+        url = single_video_url(url) if not is_playlist_only(url) else url
+    with _ydl({"extract_flat": "in_playlist", "skip_download": True,
+               "noplaylist": not playlist}) as y:
+        info = y.extract_info(url, download=False)
+    rows = info.get("entries") if info.get("_type") == "playlist" else [info]
+    out = []
+    for e in rows or []:
+        if not e:
+            continue
+        vid = e.get("id") or ""
+        link = e.get("webpage_url") or e.get("url") or ""
+        if vid and not link.startswith("http"):
+            link = f"https://www.youtube.com/watch?v={vid}"
+        title = e.get("title") or ""
+        if title in ("[Private video]", "[Deleted video]"):
+            continue
+        out.append({"url": link, "id": vid, "title": title,
+                    "uploader": e.get("uploader") or e.get("channel") or ""})
+    return out
+
+
+# H.264 in mp4 up to 1080p plays everywhere (and in OpenCV); else the best there is
+FORMAT = ("bv*[vcodec^=avc1][height<=1080]+ba/"
+          "bv*[ext=mp4][height<=1080]+ba/"
+          "b[ext=mp4]/bv*+ba/b")
+
+
+def download(url, stem, progress=lambda msg: None, ffmpeg=None):
+    """Download one video to '<stem>.<ext>' (merged to mp4 when possible).
+    -> (path, info).  info["vcodec"] tells whether it is H.264."""
+    last = {"pct": -10}
+
+    def hook(d):
+        if d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            if total:
+                pct = int(100 * d.get("downloaded_bytes", 0) / total)
+                if pct >= last["pct"] + 5:
+                    last["pct"] = pct
+                    progress(f"Downloading {pct}%")
+        elif d.get("status") == "finished":
+            last["pct"] = -10
+
+    opts = {"format": FORMAT, "merge_output_format": "mp4", "noplaylist": True,
+            "outtmpl": stem + ".%(ext)s", "progress_hooks": [hook],
+            "retries": 3, "fragment_retries": 3, "overwrites": True}
+    if ffmpeg:
+        opts["ffmpeg_location"] = ffmpeg
+    with _ydl(opts) as y:
+        info = y.extract_info(single_video_url(url), download=True)
+        path = info.get("filepath") or (info.get("requested_downloads") or [{}])[0].get("filepath")
+        if not path:
+            path = y.prepare_filename(info)
+    vcodec = info.get("vcodec") or ""
+    for f in info.get("requested_formats") or []:
+        if f.get("vcodec") not in (None, "none"):
+            vcodec = f["vcodec"]
+    info["vcodec"] = vcodec
+    return path, info

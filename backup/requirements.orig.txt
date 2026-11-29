@@ -1,0 +1,8 @@
+numpy
+librosa
+soundfile
+faster-whisper
+pyphen
+mutagen
+# optional, much better results (isolates the vocal before pitch/word detection):
+demucs

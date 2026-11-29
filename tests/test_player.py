@@ -1,0 +1,89 @@
+"""Song Preview: media lookup, line timing, bar layout, lyric colouring, and a
+Tk smoke test (skipped without a display)."""
+import pytest
+
+from ultrastar import player
+from ultrastar.chartdoc import ChartDoc
+
+CHART = ["#TITLE:T", "#ARTIST:A", "#MP3:missing.mp3", "#BPM:300", "#GAP:1000",
+         ": 0 4 10 Hel", ": 4 4 12 lo", "- 10", "* 12 8 14  world", ": 20 4 14 ~", "E"]
+
+
+def chart(tmp_path, extra=()):
+    p = tmp_path / "A - T.txt"
+    p.write_text("\n".join(CHART[:5] + list(extra) + CHART[5:]) + "\n", encoding="utf-8")
+    return str(p)
+
+
+def test_find_media_prefers_tag_then_own_name(tmp_path):
+    c = chart(tmp_path)
+    assert player.find_media(c, "", player.VIDEO_EXTS) is None
+    (tmp_path / "other.MP4").write_bytes(b"")
+    assert player.find_media(c, "", player.VIDEO_EXTS).endswith("other.MP4")
+    (tmp_path / "A - T.avi").write_bytes(b"")
+    assert player.find_media(c, "", player.VIDEO_EXTS).endswith("A - T.avi")
+    (tmp_path / "clip.mpg").write_bytes(b"")
+    assert player.find_media(c, "clip.mpg", player.VIDEO_EXTS).endswith("clip.mpg")
+    assert player.find_media(c, "gone.mpg", player.VIDEO_EXTS).endswith("A - T.avi")
+
+
+def test_lines_and_timing(tmp_path):
+    doc = ChartDoc(chart(tmp_path))
+    lines = player.song_lines(doc)
+    assert [[n["text"] for n in ln] for ln in lines] == [["Hel", "lo"], [" world", "~"]]
+    assert lines[0][0]["start"] == pytest.approx(1.0)          # GAP 1000 ms
+    assert lines[1][0]["start"] == pytest.approx(1.0 + 12 * 15 / 300)
+    assert player.line_at(lines, 0.0) == 0
+    assert player.line_at(lines, lines[0][-1]["end"] + 0.5) == 1   # gap: next line
+    assert player.line_at(lines, 999) == 1
+    n = lines[0][0]
+    assert player.sung_fraction(n, n["start"] - 1) == 0
+    assert player.sung_fraction(n, (n["start"] + n["end"]) / 2) == pytest.approx(0.5)
+    assert player.sung_fraction(n, n["end"] + 1) == 1
+    assert player.video_time(10.0, 2.5) == 12.5
+
+
+def test_layout_bars_time_left_to_right_pitch_up():
+    line = [dict(start=0.0, end=1.0, pitch=10), dict(start=1.0, end=3.0, pitch=14),
+            dict(start=3.0, end=4.0, pitch=8)]
+    bars = player.layout_bars(line, 100, 900, 200, 400)
+    assert bars[0][0] == pytest.approx(100) and bars[-1][2] <= 900
+    assert bars[0][2] <= bars[1][0] + 1e-6                     # in time order
+    ys = [(b[1] + b[3]) / 2 for b in bars]
+    assert ys[1] < ys[0] < ys[2]                               # higher pitch = higher up
+    assert all(200 <= b[1] and b[3] <= 400 for b in bars)
+
+
+def test_lyric_parts_states():
+    line = [dict(start=0, end=1, text="Hel"), dict(start=1, end=2, text="lo"),
+            dict(start=2, end=3, text="~"), dict(start=3, end=4, text=" world")]
+    assert player.lyric_parts(line, 1.5) == [("Hel", "done"), ("lo", "now"),
+                                             (" world", "todo")]
+
+
+tk = pytest.importorskip("tkinter")
+
+
+def test_window_runs_without_audio_or_video(tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        pytest.skip(f"no display: {e}")
+    root.withdraw()
+    try:
+        w = player.SongPreview(root, chart(tmp_path))
+        root.update()
+        assert w.pg is None and any("silent" in m for m in w.messages)
+        w.toggle()
+        assert w.playing
+        w.seek(1.1)
+        w.draw(1.1)
+        texts = [w.cv.itemcget(i, "text") for i in w.cv.find_withtag("ov")
+                 if w.cv.type(i) == "text"]
+        assert "Hel" in texts and "world" in texts          # current + next line
+        assert len([i for i in w.cv.find_withtag("ov") if w.cv.type(i) == "polygon"]) >= 2
+        w.close()
+        root.update()
+        assert not w.alive
+    finally:
+        root.destroy()

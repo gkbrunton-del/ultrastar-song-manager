@@ -1,0 +1,61 @@
+"""Shared test setup.
+
+- Keeps the run offline: generate() looks up year/genre online.
+- Keeps the user's real ~/.ultrastar_maker.json (library folder, dark/light
+  mode) untouched: every test gets its own settings file.
+- A test that needs a library this machine doesn't have (pygame, cv2, mutagen,
+  soundfile, librosa, ...) is reported as SKIPPED with the module name instead
+  of failing, so a missing optional install never looks like a regression.
+- --update-baselines rewrites the stored results of the regression tests
+  (tests/baselines/) instead of comparing against them.
+"""
+import pytest
+
+
+def pytest_addoption(parser):
+    parser.addoption("--update-baselines", action="store_true", default=False,
+                     help="rewrite tests/baselines/* from this run instead of comparing")
+
+
+@pytest.fixture
+def update_baselines(request):
+    return request.config.getoption("--update-baselines")
+
+
+@pytest.fixture(autouse=True)
+def _no_online_year_genre(monkeypatch):
+    from ultrastar.sources import songinfo
+    monkeypatch.setattr(songinfo, "lookup",
+                        lambda artist, title, log=None: {"year": "", "genre": "", "source": ""})
+
+
+@pytest.fixture(autouse=True)
+def _private_settings_file(tmp_path_factory, monkeypatch):
+    from ultrastar import settings, theme
+    p = str(tmp_path_factory.mktemp("settings") / "ultrastar_maker.json")
+    monkeypatch.setattr(theme, "SETTINGS", p)
+    monkeypatch.setattr(settings, "SETTINGS", p)
+
+
+def _missing_third_party(excinfo):
+    """The top-level name of a missing non-ultrastar module, else None."""
+    if excinfo is None or not excinfo.errisinstance(ModuleNotFoundError):
+        return None
+    name = (getattr(excinfo.value, "name", None) or "").split(".")[0]
+    if not name or name in ("ultrastar", "tests"):
+        return None
+    return name
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    rep = outcome.get_result()
+    if rep.failed and call.excinfo is not None:
+        name = _missing_third_party(call.excinfo)
+        if name:
+            rep.outcome = "skipped"
+            path, line, _ = item.reportinfo()
+            rep.longrepr = (str(path), (line or 0) + 1,
+                            f"Skipped: module '{name}' is not installed here "
+                            f"(pip install -r requirements.txt)")

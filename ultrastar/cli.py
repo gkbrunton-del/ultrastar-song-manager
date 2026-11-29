@@ -1,0 +1,80 @@
+"""Command line entry point (no arguments -> GUI)."""
+import argparse
+import sys
+
+from .core import DEFAULT_OUT, Options
+from .gui import run_gui
+from .pipeline import generate
+from .preview import show_preview
+
+
+def main():
+    if len(sys.argv) == 1:
+        return run_gui()
+    ap = argparse.ArgumentParser(description="Generate UltraStar txt from an MP3")
+    ap.add_argument("mp3", nargs="?")
+    ap.add_argument("--lyrics", default="", help="plain text or .lrc (time-synced) lyrics")
+    ap.add_argument("--out", default=DEFAULT_OUT,
+                    help=f"output folder (default: {DEFAULT_OUT})")
+    ap.add_argument("--golden-fraction", type=float, default=0.07,
+                    help="share of sung beats marked golden (default 0.07, about 13%% of points)")
+    ap.add_argument("--max-line-words", type=int, default=8,
+                    help="split lyric lines longer than this (default 8)")
+    ap.add_argument("--keep-backing", action="store_true",
+                    help="keep (backing vocals) in brackets from the lyrics; "
+                         "by default they are left out, as in hand-made charts")
+    ap.add_argument("--title", default="")
+    ap.add_argument("--artist", default="")
+    ap.add_argument("--language", default="en")
+    ap.add_argument("--model", default="medium")
+    ap.add_argument("--no-demucs", action="store_true")
+    ap.add_argument("--no-golden", action="store_true")
+    ap.add_argument("--no-extras", action="store_true",
+                    help="drop sung words that are not in the lyrics (ad-libs)")
+    ap.add_argument("--no-fetch-lyrics", action="store_true",
+                    help="don't look up lyrics online when --lyrics isn't given")
+    ap.add_argument("--no-synced", action="store_true",
+                    help="ignore LRC timestamps (from --lyrics or LRCLIB); use plain lyrics")
+    ap.add_argument("--no-snap", action="store_true",
+                    help="don't snap out-of-key notes to the detected scale")
+    ap.add_argument("--fill-text", default="nah",
+                    help="word for wordless singing the lyrics leave out, used when Whisper "
+                         "didn't hear an 'ooh'/'la'/'yeah' there (default nah)")
+    ap.add_argument("--no-fill", action="store_true",
+                    help="don't fill wordless sung passages (needs vocal isolation anyway)")
+    ap.add_argument("--preview", "--edit", dest="preview", metavar="FILE", nargs="?",
+                    const=True, default=None,
+                    help="open FILE (an UltraStar .txt) in the Chart Editor; with an "
+                         "mp3 and no FILE, open the generated chart")
+    ap.add_argument("--ref", metavar="FILE", default=None,
+                    help="reference chart to overlay in the preview (e.g. a 'Good' chart)")
+    ap.add_argument("--feedback", metavar="LIBRARY", nargs="?", const="", default=None,
+                    help="report what was fixed by hand in generated charts across the "
+                         "library (default: the remembered library) into feedback/latest.md")
+    ap.add_argument("--octave", type=int, default=0)
+    ap.add_argument("--bpm", type=float, default=0.0, help="UltraStar BPM; one beat = 15/BPM seconds")
+    a = ap.parse_args()
+    if a.feedback is not None:
+        from . import feedback
+        if a.mp3:
+            ap.error("--feedback scans the library; don't give an mp3 with it")
+        return feedback.main([a.feedback] if a.feedback else [])
+    if isinstance(a.preview, str):
+        if a.mp3:
+            ap.error("--preview FILE previews an existing chart; to preview a new one "
+                     "put --preview (no FILE) after the mp3")
+        return show_preview(a.preview, a.ref)
+    if not a.mp3:
+        ap.error("an mp3 is required (or use --preview FILE)")
+    txt = generate(Options(mp3=a.mp3, out_dir=a.out, lyrics=a.lyrics, title=a.title,
+                     artist=a.artist, language=a.language, model=a.model,
+                     use_demucs=not a.no_demucs, golden=not a.no_golden,
+                     octave_shift=a.octave, bpm=a.bpm,
+                     fetch_lyrics=not a.no_fetch_lyrics,
+                     include_extras=not a.no_extras,
+                     use_synced=not a.no_synced, snap_key=not a.no_snap,
+                     golden_fraction=a.golden_fraction, max_line_words=a.max_line_words,
+                     keep_backing=a.keep_backing,
+                     fill_text="" if a.no_fill else a.fill_text))
+    if a.preview:
+        show_preview(txt, a.ref)

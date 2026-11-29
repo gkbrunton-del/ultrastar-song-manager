@@ -1,0 +1,29 @@
+#TITLE:Synthetic Song
+#ARTIST:Test Artist
+#LANGUAGE:English
+#MP3:Test Artist - Synthetic Song.mp3
+#BPM:300.00
+#GAP:2030
+: 0 4 9 Hel
+: 4 3 9 lo
+: 10 7 11  there
+: 20 15 13  my
+: 38 19 16  friend
+- 68
+: 80 7 16 We
+: 90 7 14  sing
+: 100 7 13  a
+: 110 27 9  song
+- 148
+: 160 3 9 Un
+: 163 4 9 der
+: 170 7 11  the
+: 180 3 13  sum
+: 183 4 13 mer
+: 190 27 16  sky
+- 268
+: 320 4 13 Hel
+: 324 3 13 lo
+: 330 7 14  my
+: 340 27 16  friend
+E

@@ -1,0 +1,211 @@
+"""Handoff section 8, items 4-6: quantize/write round trip, build_notes, key."""
+import numpy as np
+import pytest
+
+from ultrastar import compare as cmp
+from ultrastar import chart as ch, core, notes as nt, pitch
+from ultrastar.core import HOP_S, Note, Options, Word
+
+
+# ---------------------------------------------------------- 4. round trip ---
+def test_quantize_write_round_trip(tmp_path):
+    rng = np.random.default_rng(1)
+    t, notes = 3.21, []
+    for i in range(40):
+        d = rng.uniform(0.15, 0.8)
+        notes.append(Note(t, t + d, int(rng.integers(5, 20)), f" w{i}", i // 6))
+        t += d + rng.uniform(0.0, 0.4)
+    bpm, gap_s = 287.5, notes[0].t0
+    nt.quantize(notes, gap_s, bpm)
+    path = tmp_path / "song.txt"
+    ch.write_txt(str(path), Options(mp3="x.mp3", title="T", artist="A"), notes, bpm,
+                 int(round(gap_s * 1000)), "A - T.mp3", {"language": "English"})
+    text = path.read_text(encoding="utf-8")
+    assert text.rstrip().splitlines()[-1] == "E"
+    parsed, pb, pg = cmp.parse(str(path))
+    assert pb == pytest.approx(bpm) and len(parsed) == len(notes)
+    beat = 15.0 / bpm                                     # never 60 / BPM
+    for (_, b, _, p, _), n in zip(parsed, notes):
+        assert abs(pg + b * beat - n.t0) <= 2.5 * beat
+        assert p == n.pitch
+    assert sum(1 for ln in text.splitlines() if ln.startswith("- ")) == 6
+
+
+# ---------------------------------------------------------- 5. build_notes ---
+def track(dur, segs):
+    """Synthetic pitch track: segs = [(start, end, fn(t) -> midi)]."""
+    times = np.arange(0, dur, HOP_S)
+    midi = np.full(len(times), np.nan)
+    voiced = np.zeros(len(times), dtype=bool)
+    for s, e, fn in segs:
+        m = (times >= s) & (times < e)
+        midi[m] = fn(times[m])
+        voiced[m] = True
+    return times, midi, voiced
+
+
+def test_vibrato_stays_one_note():
+    times, midi, voiced = track(4, [(1.0, 2.5, lambda t: 64 + 0.6 * np.sin(2 * np.pi * 5.5 * t))])
+    notes = nt.build_notes([Word("hold", 1.0, 2.5, line=0)], times, midi, voiced, "en", 0)
+    assert len(notes) == 1 and notes[0].pitch == 16
+
+
+def test_real_step_becomes_melisma():
+    times, midi, voiced = track(5, [(1.0, 1.75, lambda t: 64 + 0 * t),
+                                    (1.75, 2.5, lambda t: 67 + 0 * t)])
+    notes = nt.build_notes([Word("step", 1.0, 2.5, line=0)], times, midi, voiced, "en", 0)
+    assert [n.text for n in notes] == ["step", "~"]
+    assert [n.pitch for n in notes] == [16, 19]
+
+
+def test_isolated_octave_glitch_is_folded():
+    segs, words = [], []
+    for i in range(9):
+        s = 1.0 + i * 0.5
+        p = 76 if i == 4 else 64
+        segs.append((s, s + 0.3, lambda t, p=p: p + 0 * t))
+        words.append(Word(f"la{i}", s, s + 0.3, line=0))
+    times, midi, voiced = track(7, segs)
+    notes = nt.build_notes(words, times, midi, voiced, "en", 0)
+    assert [n.pitch for n in notes] == [16] * 9
+    assert notes[4].pf == pytest.approx(16.0)             # un-rounded pitch folded too
+
+
+def test_midi_64_is_tone_16():
+    times, midi, voiced = track(2, [(0.5, 0.9, lambda t: 64 + 0 * t)])
+    notes = nt.build_notes([Word("la", 0.5, 0.9, line=0)], times, midi, voiced, "en", 0)
+    assert notes[0].pitch == 16
+    assert core.PITCH_BASE == 48 and core.BEAT_NUM == 15.0
+
+
+# ------------------------------------------------------------- 6. key ---
+A_MAJOR = [69, 71, 73, 74, 76, 78, 80, 81]   # A B C# D E F# G# A
+
+
+def frames(pitches, per=60):
+    midi = np.repeat(np.array(pitches, dtype=float), per)
+    return midi, np.ones(len(midi), dtype=bool)
+
+
+def test_estimate_key_finds_a_major():
+    midi, voiced = frames(A_MAJOR * 2)
+    tonic, f1, f2 = pitch.estimate_key(midi, voiced)
+    assert tonic == 9 and f1 == pytest.approx(1.0) and f1 - f2 >= 0.02
+
+
+def test_estimate_key_respects_activity_and_needs_enough_singing():
+    midi, voiced = frames(A_MAJOR * 2)
+    act = np.zeros(len(midi), dtype=bool)
+    assert pitch.estimate_key(midi, voiced, act) is None      # nobody singing
+    assert pitch.estimate_key(*frames([69], per=100)) is None  # < 300 frames
+
+
+def test_estimate_key_unclear_for_chromatic_singing():
+    tonic, f1, f2 = pitch.estimate_key(*frames(list(range(60, 72)) * 3))
+    assert f1 < 0.85                                       # generate() won't snap
+
+
+def note(midi, pf=None, dur=0.3):
+    return Note(0.0, dur, midi - 48, "la", 0, pf=(pf if pf is not None else midi) - 48)
+
+
+def test_snap_moves_short_chromatic_note_toward_raw_pitch():
+    a, b = note(72, pf=72.3), note(72, pf=71.6)   # C natural, not in A major
+    assert pitch.snap_to_key([a, b], 9) == 2
+    assert a.pitch == 73 - 48                     # -> C#, nearer 72.3
+    assert b.pitch == 71 - 48                     # -> B,  nearer 71.6
+
+
+def test_snap_keeps_long_steady_chromatic_and_in_scale_notes():
+    long_c = note(72, pf=72.05, dur=0.9)
+    in_scale = [note(m) for m in A_MAJOR]
+    assert pitch.snap_to_key([long_c] + in_scale, 9) == 0
+    assert long_c.pitch == 72 - 48
+    assert [n.pitch for n in in_scale] == [m - 48 for m in A_MAJOR]
+
+
+# ---------------------------------- line-first words that come in too early ---
+def _track(n_sec, segs):
+    """times, midi, voiced with `segs` = [(start, end, pitch)] voiced."""
+    import numpy as np
+    from ultrastar.core import HOP_S
+    times = np.arange(int(n_sec / HOP_S)) * HOP_S
+    midi = np.full(len(times), np.nan)
+    voiced = np.zeros(len(times), bool)
+    for a, b, p in segs:
+        m = (times >= a) & (times < b)
+        midi[m], voiced[m] = p, True
+    return times, midi, voiced
+
+
+def test_line_start_moves_to_pitch_change():
+    # held "high" at 52 runs on (reverb) into where Whisper put "Some";
+    # "Some" really starts at 3.2 s on 59
+    times, midi, voiced = _track(6, [(0.5, 3.2, 52), (3.2, 4.0, 59)])
+    p = Word("high", 0.5, 2.5, line=0)
+    w = Word("Some", 2.5, 4.0, line=1)
+    assert nt.refine_line_onsets([p, w], times, midi, voiced) == 1
+    assert abs(w.start - 3.2) < 0.03
+
+
+def test_line_start_moves_to_breath_when_same_pitch():
+    times, midi, voiced = _track(6, [(0.5, 2.0, 60), (2.6, 4.0, 60)])
+    p = Word("why", 0.5, 1.9, line=0)
+    w = Word("Why", 1.9, 4.0, line=1)
+    nt.refine_line_onsets([p, w], times, midi, voiced)
+    assert abs(w.start - 2.6) < 0.03
+
+
+def test_words_inside_a_line_are_left_alone():
+    times, midi, voiced = _track(6, [(0.5, 3.2, 52), (3.2, 4.0, 59)])
+    p = Word("high", 0.5, 2.5, line=0)
+    w = Word("some", 2.5, 4.0, line=0)
+    assert nt.refine_line_onsets([p, w], times, midi, voiced) == 0
+    assert w.start == 2.5
+
+
+def test_held_last_word_of_line_is_extended_to_the_breath():
+    times, midi, voiced = _track(6, [(0.5, 2.6, 59), (3.5, 4.5, 57)])
+    p = Word("slide", 0.5, 1.6, line=0)       # Whisper cut the hold short
+    w = Word("In", 3.5, 4.5, line=1)
+    nt.refine_line_onsets([p, w], times, midi, voiced)
+    assert abs(p.end - 2.6) < 0.03 and w.start == 3.5
+
+
+def test_hold_extension_stops_at_reverb_and_pitch_jumps():
+    import numpy as np
+    # sung hold to 2.0 s, then quiet reverb at the same pitch to 4.0 s
+    times, midi, voiced = _track(8, [(0.5, 4.0, 52), (6.0, 7.0, 59)])
+    rms = np.where(times < 2.0, 0.3, 0.01)
+    p = Word("sky", 0.5, 1.0, line=0)
+    w = Word("Wake", 6.0, 7.0, line=1)
+    nt.refine_line_onsets([p, w], times, midi, voiced, rms=rms)
+    assert abs(p.end - 2.0) < 0.05
+    # a different voice (an octave up) straight after the hold: not extended into
+    times, midi, voiced = _track(8, [(0.5, 2.0, 52), (2.0, 3.0, 64), (6.0, 7.0, 59)])
+    p = Word("high", 0.5, 2.0, line=0)
+    nt.refine_line_onsets([p, Word("Some", 6.0, 7.0, line=1)], times, midi, voiced)
+    assert p.end == 2.0
+
+
+def test_line_start_after_a_gap_skips_the_previous_notes_echo():
+    # 1:38 "Wake": a 0.5 s gap after "sky", then its echo (same pitch) where
+    # Whisper put "Wake"; the real "Wake" starts at 4.0 on a new pitch
+    times, midi, voiced = _track(8, [(0.5, 2.0, 52), (3.0, 4.0, 52), (4.0, 5.0, 54)])
+    p = Word("sky", 0.5, 2.5, line=0)
+    w = Word("Wake", 3.0, 5.0, line=1)
+    nt.refine_line_onsets([p, w], times, midi, voiced)
+    assert abs(w.start - 4.0) < 0.03
+
+
+def test_track_pitch_pieces_match_and_skip_silence():
+    import numpy as np
+    from ultrastar.core import SR
+    t = np.arange(int(SR * 70)) / SR
+    y = np.where((t > 5) & (t < 65), 0.3 * np.sin(2 * np.pi * 220 * t), 0.0)  # A3
+    times, midi, voiced = pitch.track_pitch(y.astype(np.float32), lambda m: None,
+                                            workers=1, chunk_s=20.0)
+    on = (times > 6) & (times < 64)
+    assert voiced[on].mean() > 0.95
+    assert np.nanmedian(midi[on & voiced]) == pytest.approx(57, abs=0.2)
+    assert not voiced[times < 4].any() and not voiced[times > 66].any()

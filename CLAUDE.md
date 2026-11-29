@@ -1,0 +1,139 @@
+# UltraStar Maker
+
+Turns a song MP3 into an UltraStar karaoke chart (`.txt` + audio, cover, video) with
+syllable timing and pitch. Windows 10, Python 3.11 venv, GTX 1060 (see HANDOFF.md for
+the GPU/CUDA setup and the project history).
+
+## Run
+
+```
+python ultrastar_maker.py                         # GUI
+python ultrastar_maker.py song.mp3 [options]      # CLI (python -m ultrastar ... is the same)
+python ultrastar_maker.py --edit chart.txt [--ref Good.txt]  # Chart Editor (--preview works too)
+python compare_ultrastar.py Good.txt Generated.txt
+python ultrastar_maker.py --feedback [LIBRARY]       # accuracy report from manual edits
+python run_tests.py                               # tests, ~15 s (pip install -r requirements-dev.txt)
+python run_tests.py full                          # + accuracy on real songs (see Testing)
+```
+
+## Testing (every session, before you finish)
+
+Run `python run_tests.py` after any change and before you say you are done; it must
+end with no failures. Report the pass/skip/fail line. A change in behaviour comes with
+a test in the matching `tests/test_<module>.py`. Never delete, skip or loosen a test
+to get green; fix the code, or ask. If you changed alignment, notes, pitch, lines,
+golden notes or quantizing, also run `python run_tests.py accuracy`.
+
+- Missing optional modules (pygame, cv2, yt-dlp...) and no display show as SKIPPED
+  with the reason (`-rs`), never as failures. Tests use a private settings file,
+  never `~/.ultrastar_maker.json`, and stay offline.
+- `tests/baselines/pipeline_synthetic.txt`: the exact chart `generate()` writes for a
+  synthetic song (test_pipeline_e2e.py). If a change alters it on purpose, run
+  `python -m pytest --update-baselines` and check the diff.
+- `tests/baselines/accuracy.json`: per-song scores against the hand-made charts
+  (`<Name>.txt.orig` / `Good.txt`) from the cached Demucs vocals (test_accuracy.py,
+  marker `accuracy`, not in the quick run). A metric may drop at most 3 points; an
+  intended trade-off is accepted with `python -m pytest -m accuracy --update-baselines`.
+  Whisper's words are cached next to the vocals on the first run.
+- Git pre-commit hook: `python run_tests.py install-hook` runs the quick suite before
+  every commit.
+
+The repo is `C:\dev\ultrastar_maker`. Output and working files go to the song library
+`C:\dev\UltraStar Songs`, beside the repo (`core.DEFAULT_OUT`; an `UltraStar Songs/` inside
+the repo wins if present). That folder holds copyrighted songs, videos and lyrics: never
+commit it (.gitignore).
+
+## Module map (`ultrastar/`)
+
+Read only the module you are changing; each file is small and self-contained.
+
+| Module | What it does | Key functions |
+|---|---|---|
+| `core.py` | Constants and data classes, no heavy imports | `SR`, `HOP_S`, `BEAT_NUM`, `PITCH_BASE`, `DEFAULT_OUT`, `Word`, `Note`, `Options`, `LANGS` |
+| `gpu.py` | Registers pip CUDA DLLs on Windows (runs on package import) | `DLL_DIRS`, `_torch_cuda_status` |
+| `audio.py` | Demucs vocal isolation, tempo, vocal-activity mask | `separate_vocals`, `estimate_bpm`, `activity_mask`, `active_frac` |
+| `pitch.py` | pYIN pitch (silent parts skipped, ~30 s pieces on several cores; pipeline caches the result next to the vocals - bump `PITCH_CACHE_VERSION` if the output changes), stable-pitch segments, octave folding, key detect/snap | `track_pitch`, `split_pitch_segments`, `fold_octaves`, `estimate_key`, `snap_to_key` |
+| `transcribe.py` | faster-whisper word timestamps (GPU, then CPU) | `transcribe` |
+| `lyrics.py` | Plain/LRC parsing, backing vocals, LRCLIB lookup | `parse_lyrics`, `parse_lrc`, `lrc_to_lines`, `read_lyrics`, `fetch_lyrics` |
+| `align.py` | Lyric words <-> Whisper words <-> singing (all the timing logic) | `align_tokens` (global alignment), `align_lyrics`, `drop_isolated_anchors`, `estimate_lrc_offset`, `spread` |
+| `notes.py` | Words -> syllables -> pitched notes; beat quantizing | `syllabify`, `build_notes`, `quantize` |
+| `chart.py` | Chart lines, golden notes, writing and reading `.txt` | `tidy_lines`, `mark_golden`, `write_txt`, `load_ultrastar`, `read_header` |
+| `metadata.py` | Audio tags, artist/title guessing, header tags, cover/video files | `read_tags`, `guess_artist_title`, `clean_title`, `collect_tags` |
+| `pipeline.py` | The whole MP3 -> chart run, step by step; keeps Demucs vocals in `<out>/.cache` so re-runs skip separation | `generate(opts, log)`, `vocals_cache_path` |
+| `preview.py` | Chart Editor: Tk piano roll + pygame playback + reference overlay; select, drag to move/resize, add/delete, note panel, snap, right-click menu | `ChartEditor` (alias `PreviewWindow`), `show_editor` (alias `show_preview`; auto-outlines a `Name.orig.txt`/`Name.txt.orig` reference), `find_reference` |
+| `player.py` | Song Preview: view-only karaoke player; folder video (OpenCV + Pillow, `#VIDEO`/`#VIDEOGAP`) synced to the mp3 (pygame), note bars that fill as sung, current/next lyric line | `SongPreview`, `show_song_preview`, `find_media`, `layout_bars` |
+| `chartdoc.py` | Editable chart for the editor: notes in beats, edits, undo/redo, line breaks, save keeping header lines + a one-off `<file>.bak` of the original | `ChartDoc`, `backup_path`, `KINDS` |
+| `fill.py` | Wordless singing missing from the lyrics ("nah nah"): finds sung, word-free stretches in the isolated vocal and adds one word per note: the "ooh"/"la"/"yeah" Whisper heard there, else the filler word (default nah). Only with Demucs | `find_wordless_singing`, `filler_words` |
+| `theme.py` | Look and feel: sv-ttk dark/light (fallback 'clam'), colours for the log and preview canvas, dark Windows title bar, remembered mode in ~/.ultrastar_maker.json | `apply`, `palette`, `style_text` |
+| `gui.py` | Tk main window: library folder bar (remembered) + three tabs, UltraStar Inventory / UltraStar Editor / Song Downloads. `build_editor` is the Editor tab (locks controls while a run is going; Stop button; one "UltraStar File Editor" button, enabled once the chart exists where a run would write it) | `run_gui`, `build_editor`, `expected_chart` (mirrors pipeline naming) |
+| `inventory_tab.py` | Inventory tab: library table with a tick-box column (All/None, header box), live filter as you type (× clears) + "missing" filter. "Ticked songs" bar: Generate (one after another via `generation_finished`), Find Covers, Fill Year/Genre, Accuracy Report, Delete act only on ticked rows. "Selected song" bar + right-click act on the highlighted row. Generate/Rename/Delete ask first; cover picker dialog | `InventoryTab`, `matches`, `CoverDialog`, `ask_artist_title` |
+| `table.py` | Canvas table for the inventory (per-cell green tick / red cross, "select" tick-box column in `Table.checked`, sort by header, virtual rows) | `Table`, `Column`, `sort_key` |
+| `library.py` | Song library: scan song folders, rename a song (folder, files, header), set a header tag, Recycle Bin, open folder. No Tk | `scan`, `read_song`, `SongEntry`, `song_name`, `rename_song`, `set_header_tag`, `send_to_trash` |
+| `downloads_tab.py` | Song Downloads tab: links -> queue (playlist expansion, artist/title guessed from the video title, per-item status), runs `batch.process_item` one at a time in a worker | `DownloadsTab` |
+| `batch.py` | One link -> song folder: yt-dlp, MP3 + silent MP4 (ffmpeg), cover, then `pipeline.generate`; skips an existing folder; status via `"@status "` log lines | `process_item`, `work_dir`, `TARGET` |
+| `sources/video.py` | yt-dlp: list a link/playlist, download (H.264 mp4 preferred), artist/title from a video title | `list_entries`, `download`, `artist_title_from_video`, `single_video_url` |
+| `sources/audio_extract.py` | ffmpeg (system first, then imageio-ffmpeg): MP3 320k with tags, silent video (copy H.264, else re-encode) | `find_ffmpeg`, `extract_mp3`, `silent_video` |
+| `sources/cover.py` | Covers: iTunes Search, then MusicBrainz + Cover Art Archive; JPEG conversion, square crop for thumbnails | `search_covers`, `save_cover`, `auto_cover` |
+| `sources/songinfo.py` | Year and genre online: iTunes (genre, dates) + MusicBrainz first-release date (original year, not the remaster) | `lookup` |
+| `settings.py` | Remembered settings (library folder) in ~/.ultrastar_maker.json | `get`, `put` |
+| `worker.py` | Runs `generate` in a separate process so the GUI never freezes; Stop kills the process tree (incl. Demucs) | `Job.start/poll/stop`, `kill_tree` |
+| `cli.py` | argparse entry point | `main` |
+| `compare.py` | Generated vs validated chart metrics | `main`, `parse`, `words` |
+| `feedback.py` | Learning from manual edits: snapshot of each generated chart (`<song>/.autogen/`), library scan for charts edited since, note-by-note diff (time-aware alignment), aggregated report in `feedback/` | `save_snapshot`, `archive_if_edited`, `diff_charts`, `scan_library`, `write_report` |
+
+Dependency direction: `core` <- analysis modules (`audio`, `pitch`, `lyrics`, `align`,
+`notes`, `chart`, `metadata`) <- `pipeline` <- `gui` / `cli`. Analysis modules must not
+import `pipeline`, `gui` or `cli`. Entry scripts must keep their `if __name__ == "__main__":` guard: the worker uses
+multiprocessing "spawn", which re-imports the main module. Heavy libraries (librosa, faster_whisper, torch,
+pygame, tkinter) are imported inside functions so tests stay fast.
+
+Tests mirror the modules: `tests/test_lyrics.py` (lyrics + align), `test_notes.py`
+(notes, pitch, round trip), `test_chart.py` (lines, golden, headers, folders),
+`test_misc.py` (metadata, Demucs fallback, CLI, pipeline wiring), `test_preview_gui.py`
+and `test_editor_gui.py` (Tk, skipped without a display), `test_chartdoc.py` (editor model), `test_player.py` (Song Preview), `test_worker.py` (worker process, Stop), `test_fill.py`, `test_theme.py`, `test_library.py`
+(library + settings), `test_sources.py` (yt-dlp/cover/ffmpeg), `test_batch.py`, `test_inventory_gui.py`, `test_songinfo.py`, `test_feedback.py`.
+`test_pipeline_e2e.py` (whole `generate()` on a synthetic song), `test_compare.py`, `test_more_units.py` (LRCLIB, tags/covers, rename/trash, yt-dlp download, ffmpeg, Whisper), `test_main_window_gui.py` (main window + Downloads queue), `test_real_charts.py` (every library chart loads and round-trips), `test_accuracy.py` (real songs, marker `accuracy`).
+`tests/conftest.py` stubs the online year/genre lookup so tests stay offline, gives each test its own settings file and turns a missing third-party module into a skip. Patch names where they are used, e.g.
+`monkeypatch.setattr(pipeline, "transcribe", ...)`, `monkeypatch.setattr(cli, "generate", ...)`.
+
+## Where new features go
+
+- Getting raw material (videos, audio, covers) goes in `ultrastar/sources/`: each module takes
+  a URL/path and returns local file paths; no UltraStar logic.
+- `batch.py` stays a thin loop over existing functions; new tabs get their own `*_tab.py`
+  and talk to the rest through the `app` namespace built in `gui.run_gui`.
+- New `Options` fields go in `core.py`; wire CLI flags in `cli.py` and GUI controls in
+  `gui.py`; `pipeline.generate` is the only place that strings chart steps together.
+- Downloads are for the user's own library: no cookies, logins or restriction bypassing.
+
+## Hard-won facts (don't re-learn these)
+
+- UltraStar time: `seconds = GAP/1000 + beat * 15 / BPM` (`BEAT_NUM = 15`), never 60/BPM.
+- Tone 0 = MIDI 48 (`PITCH_BASE`). Tests assert both; don't change them.
+- Hand-made charts: <= 8 words per line, golden notes = phrase-final runs worth ~10-15%
+  of points (~7% of sung beats), backing vocals in brackets left out.
+- Repeated choruses: `align_tokens` (Needleman-Wunsch, earliest repeat on ties) replaced
+  difflib, which jumped choruses to the wrong repeat.
+- Whisper hears words in instrumental intros; `drop_isolated_anchors` and the activity
+  mask handle it.
+
+## Before tuning generation accuracy: read the feedback report
+
+Every generation keeps the chart as generated in `<song>/.autogen/<Artist - Title>.txt.autogen`
+with `.autogen.json` (settings, time, sha256); an edited chart that gets regenerated is kept
+in `.autogen/history/<time>/` first. Hand edits in the Chart Editor are therefore measurable.
+
+1. Refresh the report: `python ultrastar_maker.py --feedback` (or Inventory tab >
+   "Accuracy Report"). It writes `feedback/latest.md` (summary) and `feedback/latest.json`
+   (every changed note with auto/edited beat, length, pitch, time), plus dated copies in
+   `feedback/reports/` to compare before/after a change.
+2. Read `feedback/latest.md` first: the "Most common error patterns" list is ranked by how
+   many notes each pattern touched; fix the top ones. "Manual edits" (snapshot vs now) is the
+   ground truth for the current generator; "Reference charts" compares hand-made `* Good.txt` / `*.txt.orig` charts with
+   the latest auto chart (may be from an older generator if the song has no snapshot).
+3. Sign convention: shifts are edited minus auto, so `+` = the person moved it later / higher /
+   longer. `resid_ms` is the shift after removing the song-wide offset (a GAP change).
+4. Use the JSON's `settings` per song to see which options produced the errors, and
+   `worst` + timestamps to open the passage in the editor (`--edit chart.txt`).
+5. After a change, regenerate a few edited songs and rerun the report: the archived pairs keep
+   the old evidence, and the new snapshot shows whether the pattern shrank.

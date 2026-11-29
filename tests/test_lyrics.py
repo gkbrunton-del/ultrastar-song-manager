@@ -1,0 +1,246 @@
+"""Handoff section 8, items 1-3: LRC parsing and lyric alignment."""
+import re
+
+import numpy as np
+import pytest
+
+from ultrastar import align, audio, lyrics
+from ultrastar.core import HOP_S, Word
+
+
+# ---------------------------------------------------------- 1. LRC parsing ---
+LRC = """[ar:Some Artist]
+[ti:Some Title]
+[length:03:20]
+[offset:+0]
+[00:10.00][00:50.50]Chorus line here
+[00:15.20]<00:15.20>Enhanced <00:15.80>word <00:16.40>tags
+[00:20.00]
+[00:30:25]Colon style hundredths
+[01:02]No fraction
+"""
+
+
+def test_parse_lrc_timestamps_headers_and_tags():
+    e = lyrics.parse_lrc(LRC)
+    assert [round(t, 2) for t, _ in e] == [10.0, 15.2, 20.0, 30.25, 50.5, 62.0]
+    texts = {round(t, 2): x for t, x in e}
+    assert texts[10.0] == texts[50.5] == "Chorus line here"   # several stamps, one line
+    assert texts[15.2] == "Enhanced word tags"                # <mm:ss.xx> word tags stripped
+    assert texts[20.0] == ""                                  # empty line kept as end marker
+    assert not any("Artist" in x or "Title" in x for _, x in e)  # header tags ignored
+
+
+def test_lrc_to_lines_windows():
+    lines, wins = lyrics.lrc_to_lines(lyrics.parse_lrc(LRC))
+    assert lines[0] == ["Chorus", "line", "here"]
+    assert lines[1] == ["Enhanced", "word", "tags"]
+    assert len(lines) == len(wins) == 5                       # end marker is not a line
+    assert wins[0] == pytest.approx((10.0, 15.2))
+    assert wins[1] == pytest.approx((15.2, 20.0))             # closed by the empty marker
+    assert wins[3] == pytest.approx((50.5, 62.0))
+    assert wins[4] == pytest.approx((62.0, 70.0))             # last line: +8 s
+
+
+def test_read_lyrics_plain_and_lrc(tmp_path):
+    lrc = tmp_path / "song.lrc"
+    lrc.write_text(LRC, encoding="utf-8")
+    lines, wins = lyrics.read_lyrics(str(lrc))
+    assert wins and len(wins) == len(lines) == 5
+    plain = tmp_path / "song.txt"
+    plain.write_text("[Verse 1]\nhello there\n\n(Chorus)\nsecond line\n", encoding="utf-8")
+    lines, wins = lyrics.read_lyrics(str(plain))
+    assert wins is None and lines == [["hello", "there"], ["second", "line"]]
+
+
+# --------------------------------------------- 2. alignment with activity ---
+def mask(dur, *spans):
+    act = np.zeros(int(dur / HOP_S) + 1, dtype=bool)
+    for s, e in spans:
+        act[int(s / HOP_S):int(e / HOP_S)] = True
+    return act
+
+
+def test_align_with_activity_mask():
+    # singing 5-12 s and 13-15 s; instrumental intro before 5 s
+    act = mask(20, (5, 12), (13, 15))
+    lyrics = [["hello", "world", "foo"], ["bar", "baz", "qux"]]
+    asr = [Word("hello", 1.0, 1.4),            # hallucinated in the intro
+           Word("world", 6.0, 6.4), Word("foo", 6.5, 6.9),
+           Word("yeah", 7.5, 7.8, prob=0.9),   # ad-lib, not in the lyrics
+           Word("bar", 10.0, 10.4)]            # baz / qux never heard
+    words = align.align_lyrics(lyrics, asr, act, 20.0)
+    by = {w.text: w for w in words}
+    assert 5.0 <= by["hello"].start < 6.0                 # re-placed in the singing
+    assert by["yeah"].extra and by["yeah"].start == pytest.approx(7.5)
+    assert by["baz"].start >= 10.4 and by["qux"].start > by["baz"].start
+    for w in words:
+        assert audio.active_frac(act, w.start, w.end) > 0.5, w      # nothing in silence
+        assert not (w.start < 12.0 and w.end > 12.5), w          # nothing across the gap
+
+
+def test_align_without_extras_drops_adlib():
+    act = mask(20, (5, 12))
+    asr = [Word("a", 5.0, 5.3), Word("yeah", 6.0, 6.3), Word("b", 7.0, 7.3)]
+    words = align.align_lyrics([["a", "b"]], asr, act, 20.0, include_extras=False)
+    assert [w.text for w in words] == ["a", "b"]
+
+
+# ------------------------------------------------ 3. alignment with windows ---
+LYR = [["one", "two", "three"], ["four", "five", "six"],
+       ["seven", "eight", "nine"], ["ten", "eleven", "twelve"]]
+WINDOWS = [(12, 17), (17, 22), (22, 27), (27, 32)]     # LRC clock 2 s late
+
+
+def logged_offset(msgs):
+    m = next(re.search(r"clock offset ([+-][\d.]+)s", x) for x in msgs if "clock offset" in x)
+    return float(m.group(1))
+
+
+def test_align_windows_detects_offset_and_drops_out_of_window_anchor():
+    asr = []
+    for li, ln in enumerate(LYR):
+        for k, w in enumerate(ln):
+            s = 40.0 if w == "eight" else 10.1 + 5 * li + 0.6 * k   # "eight" misheard
+            asr.append(Word(w, s, s + 0.4))
+    msgs = []
+    words = align.align_lyrics(LYR, asr, None, 45.0, windows=WINDOWS, log=msgs.append)
+    assert logged_offset(msgs) == pytest.approx(-1.9, abs=0.01)
+    assert any("1 Whisper anchors ignored" in m for m in msgs)
+    by = {w.text: w for w in words}
+    assert 20.0 - 1.9 - 0.3 <= by["eight"].start <= 25.0 - 1.9 + 0.3   # inside its window
+    assert by["seven"].end <= by["eight"].start + 1e-6
+    assert by["eight"].end <= by["nine"].start + 1e-6
+
+
+def test_window_confines_unanchored_line():
+    lyrics = [["aa", "bb"], ["cc", "dd"], ["ee", "ff"]]
+    windows = [(1, 4), (4, 8), (8, 12)]
+    asr = [Word("aa", 1.0, 1.4), Word("bb", 1.5, 1.9),
+           Word("ee", 8.0, 8.4), Word("ff", 8.5, 8.9)]   # line 2 never heard
+    words = align.align_lyrics(lyrics, asr, None, 12.0, windows=windows)
+    for w in words:
+        if w.text in ("cc", "dd"):
+            assert 4.0 - 0.3 <= w.start and w.end <= 8.0 + 0.3, w
+
+
+# ------------------------------------------- intro timing / sturdier offset ---
+def test_stray_first_word_in_intro_is_pulled_to_its_line():
+    # Cigarettes & Alcohol: Whisper 'heard' the first word in the intro noise
+    act = mask(60, (8.0, 9.5), (33.5, 45))
+    lyrics = [["Is", "it", "my", "imagination"], ["Or", "have", "I", "found"]]
+    asr = [Word("Is", 8.4, 8.8)]
+    t = 34.2
+    for w in ["it", "my", "imagination", "Or", "have", "I", "found"]:
+        asr.append(Word(w, t, t + 0.4))
+        t += 0.8
+    msgs = []
+    words = align.align_lyrics(lyrics, asr, act, 60.0, log=msgs.append)
+    first = next(w for w in words if w.text == "Is")
+    assert 32.5 <= first.start < 34.2, first
+    assert any("far from the rest of their line" in m for m in msgs)
+
+
+def test_trailing_unheard_words_stay_with_their_line():
+    lyrics = [["aa", "bb", "cc"], ["dd", "ee"]]
+    asr = [Word("aa", 10.0, 10.4), Word("bb", 10.5, 10.9),
+           Word("dd", 30.0, 30.4), Word("ee", 30.5, 30.9)]
+    words = align.align_lyrics(lyrics, asr, None, 40.0)
+    cc = next(w for w in words if w.text == "cc")
+    assert 10.9 <= cc.start and cc.end <= 10.9 + align._span(1) + 1e-6
+
+
+def test_offset_found_when_no_line_start_is_anchored():
+    # LRC 2 s late, and Whisper missed the first word of every line
+    asr = [Word(w, 10.1 + 5 * li + 0.6 * k, 10.5 + 5 * li + 0.6 * k)
+           for li, ln in enumerate(LYR) for k, w in enumerate(ln) if k]
+    msgs = []
+    words = align.align_lyrics(LYR, asr, None, 45.0, windows=WINDOWS, log=msgs.append)
+    off = logged_offset(msgs)
+    assert -5.7 <= off <= -1.0
+    assert not any("outside their line" in m for m in msgs)   # good anchors kept
+    one = next(w for w in words if w.text == "one")
+    assert 9.0 <= one.start < 10.7
+
+
+# ------------------------------------------------ repeats / outros / backing ---
+def test_align_tokens_opcodes_cover_both_sequences():
+    a = "a b c d e f".split()
+    b = "a x c d y e f z".split()
+    ops = align.align_tokens(a, b)
+    assert ops[0][1] == 0 and ops[0][3] == 0 and ops[-1][2] == len(a) and ops[-1][4] == len(b)
+    for (t1, _, i2, _, j2), (t2, i1, _, j1, _) in zip(ops, ops[1:]):
+        assert (i2, j2) == (i1, j1)
+    eq = [(i, j) for t, i1, i2, j1, j2 in ops if t == "equal"
+          for i, j in zip(range(i1, i2), range(j1, j2))]
+    assert all(a[i] == b[j] for i, j in eq) and len(eq) == 5   # a c d e f
+
+
+def test_repeated_chorus_maps_to_the_right_repeat():
+    # lyrics: verse, chorus, bridge, chorus.  Sung: the same, but Whisper
+    # missed half of the first chorus and the singer adds a third chorus.
+    chorus = "you gotta make it happen now".split()
+    verse = "is it my imagination or have i found".split()
+    bridge = "you could wait for a lifetime".split()
+    lyrics = [verse, chorus, bridge, chorus]
+    t, asr, truth = 0.0, [], {}
+
+    def sing(words, skip=()):
+        nonlocal t
+        out = []
+        for k, w in enumerate(words):
+            if k not in skip:
+                asr.append(Word(w, t, t + 0.3))
+            out.append(t)
+            t += 0.4
+        t += 3.0
+        return out
+
+    truth["verse"] = sing(verse)
+    truth["c1"] = sing(chorus, skip=(0, 1, 2))
+    truth["bridge"] = sing(bridge)
+    truth["c2"] = sing(chorus)
+    sing(chorus)                                    # extra sung repeat
+    words = [w for w in align.align_lyrics(lyrics, asr, None, t + 5) if not w.extra]
+    starts = [w.start for w in words]
+    n1 = len(verse)
+    assert abs(starts[n1 + 3] - truth["c1"][3]) < 0.05          # 1st chorus stays 1st
+    c2 = n1 + len(chorus) + len(bridge)
+    assert abs(starts[c2] - truth["c2"][0]) < 0.05              # 2nd chorus is 2nd
+    assert abs(starts[n1] - truth["c1"][0]) < 1.0               # unheard words nearby
+
+
+def test_last_line_not_stretched_to_end_of_track():
+    lyrics = [["aa", "bb"], ["cc", "dd", "ee"]]
+    asr = [Word("aa", 10.0, 10.4), Word("bb", 10.5, 10.9)]   # last line never heard
+    words = align.align_lyrics(lyrics, asr, None, 120.0)
+    assert max(w.end for w in words) < 10.9 + 1.5 * align._span(3) + 0.01
+
+
+def test_backing_vocals_stripped_by_default():
+    text = "I said maybe (I said maybe)\n(Ooh ooh)\nYou're gonna be the one (that saves me)"
+    assert lyrics.parse_lyrics(text) == [["I", "said", "maybe"], ["You're", "gonna", "be", "the", "one"]]
+    kept = lyrics.parse_lyrics(text, keep_backing=True)
+    assert kept[0] == ["I", "said", "maybe", "(I", "said", "maybe)"]
+    lines, _ = lyrics.lrc_to_lines(lyrics.parse_lrc("[00:01.00]so (so)\n[00:02.00](all)\n[00:03.00]x"))
+    assert lines == [["so"], ["x"]]
+
+
+def test_unheard_word_never_jumps_before_its_neighbours():
+    # Champagne Supernova ~3:48: "landslide" (unheard) was placed before
+    # "caught beneath the" because the line's window ended before them.
+    lyrics = [["someday", "you", "will", "find", "me"],
+              ["caught", "beneath", "the", "landslide"],
+              ["in", "a", "champagne"]]
+    windows = [(224.0, 228.0), (228.1, 232.5), (233.3, 237.0)]
+    asr = [Word("someday", 224.2, 224.8), Word("you", 225.0, 225.3),
+           Word("will", 225.5, 225.8), Word("find", 226.0, 226.4),
+           Word("me", 226.6, 227.2),
+           Word("caught", 231.2, 231.6), Word("beneath", 231.9, 232.5),
+           Word("the", 233.1, 233.3),
+           Word("in", 233.43, 233.6), Word("a", 233.8, 234.0),
+           Word("champagne", 234.2, 235.0)]
+    words = align.align_lyrics(lyrics, asr, None, 240.0, windows=windows)
+    assert [w.text for w in words] == [t for l in lyrics for t in l]
+    for a, b in zip(words, words[1:]):
+        assert b.start >= a.start, (a, b)

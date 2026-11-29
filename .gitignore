@@ -1,0 +1,29 @@
+# songs, audio, video and lyrics are copyrighted - never commit them
+UltraStar Songs/
+songs/
+*.mp3
+*.wav
+*.flac
+*.ogg
+*.m4a
+*.mp4
+*.avi
+*.jpg
+*.png
+*.lrc
+fetched_lyrics.*
+.cache/
+# accuracy reports quote lyric snippets; snapshots live in song folders
+feedback/
+.autogen/
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+# test run output (accuracy charts hold song lyrics)
+tests/baselines/accuracy_last_run.json
+tests/baselines/accuracy_charts/
+.coverage
+htmlcov/

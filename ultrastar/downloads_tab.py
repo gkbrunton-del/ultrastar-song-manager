@@ -1,0 +1,395 @@
+"""The "Song Downloads" tab: a queue of YouTube links, each made into a song
+folder (video, MP3, silent MP4, cover) and, optionally, an UltraStar chart
+with the UltraStar Editor tab's settings.  Songs run one at a time in a
+worker process (batch.process_item); an existing song folder is skipped."""
+import os
+import shutil
+
+from . import batch
+from .library import song_name
+from .sources import video
+from .worker import Job
+
+COLS = (("artist", "Artist", 170), ("title", "Title", 220),
+        ("status", "Status", 230), ("url", "Link", 260))
+FINISHED = ("done", "skipped")
+
+
+class DownloadsTab:
+    def __init__(self, parent, app):
+        import tkinter as tk
+        from tkinter import ttk
+
+        from . import theme
+        self.app, self.root, self.theme = app, app.root, theme
+        self.items = []            # dicts: key, url, artist, title, state, status
+        self.next_key = 1
+        self.job = Job(target=batch.TARGET)
+        self.current = None
+        self.running = False
+        self.adding = False
+
+        f = ttk.Frame(parent, padding=(2, 12, 2, 2))
+        f.pack(fill="both", expand=True)
+        add = ttk.LabelFrame(f, text=" YouTube links (one per line) ",
+                             style="Card.TLabelframe", padding=(12, 6, 12, 10))
+        add.pack(fill="x")
+        add.columnconfigure(0, weight=1)
+        self.links = tk.Text(add, height=4, wrap="none")
+        theme.style_text(self.links)
+        self.links.grid(row=0, column=0, rowspan=2, sticky="nsew")
+        self.add_btn = ttk.Button(add, text="Add to Queue", style="Accent.TButton",
+                                  command=self.add_links)
+        self.add_btn.grid(row=0, column=1, sticky="new", padx=(10, 0))
+        ttk.Button(add, text="Paste", command=self.paste).grid(
+            row=1, column=1, sticky="new", padx=(10, 0), pady=(6, 0))
+        self.gen = tk.BooleanVar(value=True)
+        ttk.Checkbutton(add, text="Generate the UltraStar file after downloading "
+                        "(uses the UltraStar Editor tab's settings)",
+                        variable=self.gen).grid(row=2, column=0, sticky="w", pady=(8, 0))
+
+        qf = ttk.LabelFrame(f, text=" Queue ", style="Card.TLabelframe", padding=6)
+        qf.pack(fill="both", expand=True, pady=(10, 0))
+        self.tree = ttk.Treeview(qf, columns=[c[0] for c in COLS], show="headings",
+                                 selectmode="extended", height=8)
+        for key, title, width in COLS:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width, stretch=key != "status")
+        sb = ttk.Scrollbar(qf, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
+        self.tree.bind("<Button-3>", self.popup)
+        self.style_tags()
+
+        btns = ttk.Frame(f)
+        btns.pack(fill="x", pady=(8, 8))
+        self.start_btn = ttk.Button(btns, text="Start", style="Accent.TButton",
+                                    command=self.start)
+        self.start_btn.pack(side="left")
+        self.stop_btn = ttk.Button(btns, text="Stop", command=self.stop, state="disabled")
+        self.stop_btn.pack(side="left", padx=(8, 0))
+        ttk.Separator(btns, orient="vertical").pack(side="left", fill="y", padx=14)
+        self.edit_btn = ttk.Button(btns, text="Edit Artist/Title...", command=self.edit)
+        self.edit_btn.pack(side="left")
+        self.remove_btn = ttk.Button(btns, text="Remove", command=self.remove)
+        self.remove_btn.pack(side="left", padx=(8, 0))
+        self.retry_btn = ttk.Button(btns, text="Retry Failed", command=self.retry)
+        self.retry_btn.pack(side="left", padx=(8, 0))
+        self.clear_btn = ttk.Button(btns, text="Clear Finished", command=self.clear_finished)
+        self.clear_btn.pack(side="left", padx=(8, 0))
+        self.status = ttk.Label(btns, text="", style="Status.TLabel")
+        self.status.pack(side="right")
+
+        lf = ttk.LabelFrame(f, text=" Log ", style="Card.TLabelframe", padding=6)
+        lf.pack(fill="both", expand=True)
+        self.logbox = tk.Text(lf, height=8, wrap="word")
+        lsb = ttk.Scrollbar(lf, orient="vertical", command=self.logbox.yview)
+        self.logbox.configure(yscrollcommand=lsb.set)
+        lsb.pack(side="right", fill="y", padx=(4, 0))
+        self.logbox.pack(side="left", fill="both", expand=True)
+        theme.style_text(self.logbox)
+        self.menu = tk.Menu(self.root, tearoff=0)
+        self.update_buttons()
+        self.root.after(200, self.poll)
+
+    # ---------------------------------------------------------- helpers ---
+    def style_tags(self):
+        p = self.theme.palette()
+        self.tree.tag_configure("done", foreground=p["ok"])
+        self.tree.tag_configure("failed", foreground=p["err"])
+        self.tree.tag_configure("stopped", foreground=p["err"])
+        self.tree.tag_configure("skipped", foreground=p["gold"])
+        self.tree.tag_configure("working", foreground=p["accent"])
+
+    def restyle(self):
+        self.theme.style_text(self.logbox)
+        self.theme.style_text(self.links)
+        self.style_tags()
+
+    def log(self, msg):
+        msg = str(msg)
+        tag = ("err" if msg.startswith(("ERROR", "WARNING", "Traceback")) else
+               "ok" if msg.startswith(("Finished", "Wrote", "Done")) else
+               "muted" if msg.startswith("-" * 10) else ())
+        self.logbox.insert("end", msg + "\n", tag)
+        self.logbox.see("end")
+
+    def item(self, key):
+        return next((i for i in self.items if i["key"] == key), None)
+
+    def show(self, it):
+        values = (it["artist"], it["title"], it["status"], it["url"])
+        iid = str(it["key"])
+        if self.tree.exists(iid):
+            self.tree.item(iid, values=values, tags=(it["state"],))
+        else:
+            self.tree.insert("", "end", iid=iid, values=values, tags=(it["state"],))
+
+    def set_state(self, it, state, status):
+        it["state"], it["status"] = state, status
+        self.show(it)
+
+    def selected(self):
+        return [self.item(int(i)) for i in self.tree.selection() if self.item(int(i))]
+
+    def running_now(self):
+        return self.running or self.job.running()
+
+    def update_buttons(self):
+        sel = self.selected()
+        busy = self.running_now()
+        idle_sel = [i for i in sel if i["state"] != "working"]
+        self.start_btn.state(["disabled"] if busy or not any(
+            i["state"] == "waiting" for i in self.items) else ["!disabled"])
+        self.stop_btn.state(["!disabled"] if busy else ["disabled"])
+        self.edit_btn.state(["!disabled"] if len(idle_sel) == 1 and
+                            idle_sel[0]["state"] != "done" else ["disabled"])
+        self.remove_btn.state(["!disabled"] if idle_sel else ["disabled"])
+        self.retry_btn.state(["!disabled"] if any(
+            i["state"] in ("failed", "stopped", "skipped") for i in self.items)
+            else ["disabled"])
+        self.clear_btn.state(["!disabled"] if any(
+            i["state"] in FINISHED for i in self.items) else ["disabled"])
+        self.add_btn.state(["disabled"] if self.adding else ["!disabled"])
+
+    def popup(self, e):
+        iid = self.tree.identify_row(e.y)
+        if not iid:
+            return
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+        self.update_buttons()
+        m = self.menu
+        m.delete(0, "end")
+        for text, btn, cmd in (("Edit Artist/Title...", self.edit_btn, self.edit),
+                               ("Remove", self.remove_btn, self.remove),
+                               ("Retry Failed", self.retry_btn, self.retry)):
+            m.add_command(label=text, command=cmd,
+                          state="disabled" if btn.instate(["disabled"]) else "normal")
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    # ------------------------------------------------------------- add ---
+    def paste(self):
+        try:
+            text = self.root.clipboard_get()
+        except Exception:
+            return
+        cur = self.links.get("1.0", "end").strip()
+        self.links.insert("end", ("\n" if cur else "") + text.strip())
+
+    def add_links(self):
+        from tkinter import messagebox
+        urls = [u.strip() for u in self.links.get("1.0", "end").split() if u.strip()]
+        urls = [u for u in urls if u.startswith(("http://", "https://"))]
+        if not urls:
+            self.status.config(text="Paste one or more YouTube links first.")
+            return
+        jobs = []
+        for u in urls:
+            whole = False
+            if video.has_playlist(u):
+                if video.is_playlist_only(u):
+                    whole = True
+                else:
+                    ans = messagebox.askyesnocancel(
+                        "Playlist link", f"This link is part of a playlist:\n\n{u}\n\n"
+                        "Yes: add every video in the playlist\nNo: add just this video",
+                        parent=self.root)
+                    if ans is None:
+                        continue
+                    whole = ans
+            jobs.append((u, whole))
+        if not jobs:
+            return
+        self.links.delete("1.0", "end")
+        self.adding = True
+        self.update_buttons()
+        self.status.config(text="Reading the links...")
+        errors = []
+
+        def work(report):
+            found = []
+            for n, (u, whole) in enumerate(jobs, 1):
+                report(f"Reading link {n}/{len(jobs)}...")
+                try:
+                    found += video.list_entries(u, playlist=whole)
+                except Exception as e:
+                    errors.append(f"{u}: {e}")
+            return found
+
+        def done(found):
+            self.adding = False
+            for err in errors:
+                self.log(f"ERROR: couldn't read {err}")
+            added = sum(self.add_entry(e) for e in found)
+            self.status.config(text=f"Added {added} video(s)" +
+                               (f", {len(errors)} link(s) failed" if errors else ""))
+            self.update_buttons()
+
+        def failed(err):
+            self.adding = False
+            self.log(f"ERROR: {err}")
+            self.status.config(text="Couldn't read the links")
+            self.update_buttons()
+        self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
+
+    def add_entry(self, e):
+        """Queue one video ({"url", "title", "uploader"}). -> 1 if added."""
+        if any(i["url"] == e["url"] and i["state"] != "done" for i in self.items):
+            return 0
+        artist, title = video.artist_title_from_video(e.get("title", ""), e.get("uploader", ""))
+        it = {"key": self.next_key, "url": e["url"], "artist": artist, "title": title,
+              "video_title": e.get("title", ""), "state": "waiting", "status": "Waiting"}
+        self.next_key += 1
+        self.items.append(it)
+        self.check_exists(it)
+        if not artist or not title:
+            self.set_state(it, "failed", "Needs Artist/Title (Edit...)")
+        else:
+            self.show(it)
+        return 1
+
+    def check_exists(self, it):
+        lib = self.app.library()
+        if lib and it["artist"] and it["title"] and \
+                os.path.exists(os.path.join(lib, song_name(it["artist"], it["title"]))):
+            self.set_state(it, "skipped", "Skipped: already in the library")
+            self.log(f"WARNING: {song_name(it['artist'], it['title'])} is already in the "
+                     "library; it won't be downloaded (delete the folder to make it again).")
+            return True
+        return False
+
+    # ----------------------------------------------------------- queue ---
+    def edit(self):
+        from .inventory_tab import ask_artist_title
+        sel = [i for i in self.selected() if i["state"] not in ("working", "done")]
+        if len(sel) != 1:
+            return
+        it = sel[0]
+        got = ask_artist_title(self.root, "Artist and Title", it["artist"], it["title"])
+        if not got:
+            return
+        it["artist"], it["title"] = got
+        if not self.check_exists(it):
+            self.set_state(it, "waiting", "Waiting")
+        self.update_buttons()
+
+    def remove(self):
+        for it in self.selected():
+            if it["state"] != "working":
+                self.items.remove(it)
+                self.tree.delete(str(it["key"]))
+        self.update_buttons()
+
+    def retry(self):
+        for it in self.items:
+            if it["state"] in ("failed", "stopped", "skipped") and it["artist"] and it["title"]:
+                if not self.check_exists(it):
+                    self.set_state(it, "waiting", "Waiting")
+        self.update_buttons()
+
+    def clear_finished(self):
+        for it in [i for i in self.items if i["state"] in FINISHED]:
+            self.items.remove(it)
+            self.tree.delete(str(it["key"]))
+        self.update_buttons()
+
+    def start(self):
+        from tkinter import messagebox
+        if self.running_now():
+            return
+        if self.app.editor_running():
+            messagebox.showinfo("UltraStar Maker", "A song is being generated on the "
+                                "UltraStar Editor tab. Start the downloads when it has "
+                                "finished.", parent=self.root)
+            return
+        if not self.app.library():
+            self.status.config(text="Pick the song library folder first.")
+            return
+        self.running = True
+        self.log("-" * 60)
+        self.next_item()
+
+    def next_item(self):
+        it = next((i for i in self.items if i["state"] == "waiting"), None)
+        if it is None or not self.running:
+            self.running, self.current = False, None
+            self.status.config(text="Queue finished")
+            self.update_buttons()
+            return
+        if self.check_exists(it):
+            return self.root.after(10, self.next_item)
+        opts = None
+        if self.gen.get():
+            try:
+                opts = self.app.options()
+            except ValueError as e:
+                self.log(f"ERROR: {e}")
+                self.running = False
+                self.update_buttons()
+                return
+        self.current = it
+        self.set_state(it, "working", "Starting")
+        self.job.start({"url": it["url"], "artist": it["artist"], "title": it["title"],
+                        "library": self.app.library(), "key": it["key"],
+                        "generate": self.gen.get(), "opts": opts})
+        self.status.config(text=f"Working on {song_name(it['artist'], it['title'])}")
+        self.update_buttons()
+
+    def stop(self):
+        self.running = False
+        if self.job.running():
+            self.status.config(text="Stopping...")
+            self.root.update_idletasks()
+            self.job.stop()
+        self.update_buttons()
+
+    def poll(self):
+        try:
+            for kind, text in self.job.poll():
+                it = self.current
+                if kind == "log":
+                    if text.startswith(batch.STATUS):
+                        if it:
+                            self.set_state(it, "working", text[len(batch.STATUS):])
+                    else:
+                        self.log(text)
+                    continue
+                if it is None:
+                    continue
+                if kind == "done":
+                    res = str(text or "")
+                    if res.startswith(batch.SKIPPED):
+                        self.set_state(it, "skipped", "Skipped: " + res[len(batch.SKIPPED):])
+                    else:
+                        self.set_state(it, "done", "Done" if res.endswith(".txt")
+                                       else "Done (no UltraStar file)")
+                        self.log(f"Done: {song_name(it['artist'], it['title'])}")
+                elif kind == "stopped":
+                    self.set_state(it, "stopped", "Stopped")
+                    self.log("Stopped.")
+                    lib = self.app.library()
+                    shutil.rmtree(batch.work_dir(lib, it["key"]), ignore_errors=True)
+                else:
+                    first = (text or "").strip().splitlines()[:1]
+                    self.set_state(it, "failed", "Failed: " + (first[0] if first else "?")[:120])
+                    self.log("ERROR: " + str(text))
+                self.app.library_changed()
+                self.current = None
+                if self.running:
+                    self.root.after(10, self.next_item)
+                else:
+                    self.status.config(text="")
+                    self.update_buttons()
+        except Exception as e:                  # never let the poll loop die
+            self.log(f"ERROR: {e}")
+        self.root.after(200, self.poll)
+
+    def close(self):
+        self.running = False
+        self.job.stop()

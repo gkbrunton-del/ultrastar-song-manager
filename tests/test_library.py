@@ -1,0 +1,104 @@
+"""Song library: scanning song folders, rename, header tags, settings."""
+import os
+
+from ultrastar import library, settings, theme
+
+CHART = ["#TITLE:Wonderwall", "#ARTIST:Oasis", "#MP3:Oasis - Wonderwall.mp3",
+         "#COVER:Oasis - Wonderwall.jpg", "#YEAR:1995", "#BPM:300", "#GAP:1000",
+         ": 0 8 10 To", "E"]
+
+
+def make_song(root, name, files=("mp3", "jpg", "avi"), chart=CHART):
+    d = root / name
+    d.mkdir()
+    for ext in files:
+        (d / f"{name}.{ext}").write_bytes(b"x")
+    if chart is not None:
+        (d / f"{name}.txt").write_text("\n".join(chart) + "\n", encoding="utf-8")
+    return d
+
+
+def test_scan_reports_what_each_folder_has(tmp_path):
+    make_song(tmp_path, "Oasis - Wonderwall")
+    make_song(tmp_path, "Blur - Song 2", files=("mp3",), chart=None)
+    (tmp_path / ".cache").mkdir()                       # hidden folders are ignored
+    rows = library.scan(str(tmp_path))
+    assert [r.name for r in rows] == ["Blur - Song 2", "Oasis - Wonderwall"]
+    blur, oasis = rows
+    assert (oasis.artist, oasis.title, oasis.year) == ("Oasis", "Wonderwall", "1995")
+    assert oasis.chart and oasis.mp3 and oasis.cover and oasis.video
+    assert oasis.missing == []
+    assert (blur.artist, blur.title) == ("Blur", "Song 2")    # from the folder name
+    assert blur.missing == ["cover", "video", "chart"]
+
+
+def test_scan_ignores_lyrics_orig_and_background(tmp_path):
+    d = make_song(tmp_path, "A - B", files=("mp3",), chart=None)
+    (d / "fetched_lyrics.txt").write_text("la la\n")
+    (d / "A - B.orig.txt").write_text("\n".join(CHART) + "\n")
+    (d / "A - B [BG].jpg").write_bytes(b"x")
+    e = library.read_song(str(d))
+    assert e.chart == "" and e.cover == ""
+
+
+def test_set_header_tag_adds_after_mp3_and_keeps_notes(tmp_path):
+    d = make_song(tmp_path, "Oasis - Wonderwall", chart=[l for l in CHART if "COVER" not in l])
+    chart = str(d / "Oasis - Wonderwall.txt")
+    library.set_header_tag(chart, "COVER", "x.jpg")
+    lines = open(chart, encoding="utf-8").read().splitlines()
+    assert lines[3] == "#COVER:x.jpg" and lines[-2:] == [": 0 8 10 To", "E"]
+    library.set_header_tag(chart, "cover", "y.jpg")
+    assert open(chart, encoding="utf-8").read().count("#COVER:") == 1
+
+
+def test_rename_song_renames_folder_files_and_header(tmp_path):
+    d = make_song(tmp_path, "Oasis - Wonderwall")
+    (d / "Oasis - Wonderwall.txt.orig").write_text("x")
+    (d / "Oasis - Wonderwall [BG].jpg").write_bytes(b"x")
+    (d / "fetched_lyrics.txt").write_text("x")
+    new = library.rename_song(str(d), "Oasis", "Wonderwall (Remastered)")
+    assert os.path.basename(new) == "Oasis - Wonderwall (Remastered)"
+    assert not d.exists()
+    names = sorted(os.listdir(new))
+    assert "Oasis - Wonderwall (Remastered).mp3" in names
+    assert "Oasis - Wonderwall (Remastered) [BG].jpg" in names
+    assert "Oasis - Wonderwall (Remastered).txt.orig" in names
+    assert "fetched_lyrics.txt" in names
+    e = library.read_song(new)
+    assert e.title == "Wonderwall (Remastered)" and e.cover and e.mp3
+    hdr = open(e.chart, encoding="utf-8").read()
+    assert "#MP3:Oasis - Wonderwall (Remastered).mp3" in hdr
+
+
+def test_rename_refuses_existing_song(tmp_path):
+    d = make_song(tmp_path, "A - B")
+    make_song(tmp_path, "A - C")
+    try:
+        library.rename_song(str(d), "A", "C")
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError("should refuse")
+    assert d.exists()
+
+
+def test_cp1252_chart_keeps_its_encoding(tmp_path):
+    d = tmp_path / "A - Caf\u00e9"
+    d.mkdir()
+    p = d / "A - Caf\u00e9.txt"
+    p.write_bytes("#TITLE:Caf\u00e9\n#ARTIST:A\n#BPM:300\n: 0 1 1 \u00e9\nE\n".encode("cp1252"))
+    library.set_header_tag(str(p), "YEAR", "2001")
+    assert "\u00e9".encode("cp1252") in p.read_bytes()
+
+
+def test_song_name_matches_pipeline_rule():
+    assert library.song_name(" AC/DC ", "What?") == "AC_DC - What_"
+
+
+def test_settings_round_trip(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "SETTINGS", str(tmp_path / "s.json"))
+    monkeypatch.setattr(theme, "SETTINGS", str(tmp_path / "s.json"))
+    assert settings.get("library") is None
+    settings.put("library", "C:/songs")
+    theme.save_mode("light")
+    assert settings.get("library") == "C:/songs" and theme.load_mode() == "light"

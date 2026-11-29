@@ -1,0 +1,115 @@
+"""Lyrics: plain/LRC parsing, backing-vocal stripping, LRCLIB lookup."""
+import re
+
+
+def strip_backing(line):
+    """Drop inline (backing vocals) / echoes, as hand-made charts do:
+    "I said maybe (I said maybe)" -> "I said maybe"."""
+    out = re.sub(r"\s*\([^()]*\)", "", line)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def parse_lyrics(text, keep_backing=False):
+    lines = []
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln or re.fullmatch(r"\[.*\]|\(.*\)", ln):
+            continue
+        if not keep_backing:
+            ln = strip_backing(ln)
+        if ln:
+            lines.append(ln.split())
+    return lines
+
+
+_LRC_TS = re.compile(r"\[(\d+):(\d{1,2}(?:[.:]\d+)?)\]")
+_LRC_WORD = re.compile(r"<\d+:\d{1,2}(?:[.:]\d+)?>")
+
+
+def parse_lrc(text):
+    """LRC text -> [(seconds, line_text)] sorted by time (empty lines kept as
+    markers, because they tell us where the previous line ends)."""
+    out = []
+    for ln in text.splitlines():
+        stamps = _LRC_TS.findall(ln)
+        if not stamps:
+            continue
+        body = _LRC_WORD.sub("", _LRC_TS.sub("", ln)).strip()
+        for m, s in stamps:
+            out.append((int(m) * 60 + float(s.replace(":", ".")), body))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def lrc_to_lines(entries, keep_backing=False):
+    """-> (lyric_lines, windows): token lists and the (start, end) seconds in
+    which each line is sung according to the LRC clock."""
+    lines, windows = [], []
+    for i, (t, body) in enumerate(entries):
+        if not body or re.fullmatch(r"\[.*\]|\(.*\)", body):
+            continue
+        if not keep_backing:
+            body = strip_backing(body)
+            if not body:
+                continue
+        end = next((entries[k][0] for k in range(i + 1, len(entries))
+                    if entries[k][0] > t), t + 8.0)
+        lines.append(body.split())
+        windows.append((t, min(end, t + 20.0)))
+    return lines, windows
+
+
+def read_lyrics(path, keep_backing=False):
+    """-> (lines, windows or None).  .lrc / timestamped files give windows."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    if len(_LRC_TS.findall(text)) >= 3:
+        lines, windows = lrc_to_lines(parse_lrc(text), keep_backing)
+        if len(lines) >= 3:
+            return lines, windows
+    return parse_lyrics(text, keep_backing), None
+
+
+def fetch_lyrics(artist, title, duration, log):
+    """Look up lyrics on LRCLIB (https://lrclib.net), a free open API.
+    -> {'plain': str|None, 'synced': str|None} or None"""
+    import json
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    def get(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "UltraStarMaker/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    base = "https://lrclib.net/api/"
+    log(f"Looking up lyrics on LRCLIB: {artist} - {title}")
+    try:
+        cands = []
+        try:
+            cands.append(get(base + "get?" + urllib.parse.urlencode({
+                "artist_name": artist, "track_name": title,
+                "duration": int(round(duration))})))
+        except urllib.error.HTTPError:
+            pass
+        res = get(base + "search?" + urllib.parse.urlencode(
+            {"track_name": title, "artist_name": artist}))
+        cands += [r for r in res if isinstance(r, dict)]
+        cands = [c for c in cands if c.get("plainLyrics") or c.get("syncedLyrics")]
+        if not cands:
+            log("  No lyrics found online.")
+            return None
+        cands.sort(key=lambda r: abs((r.get("duration") or 0) - duration))
+        best = cands[0]
+        if not best.get("syncedLyrics"):      # prefer a synced one of about the same length
+            for c in cands[1:]:
+                if c.get("syncedLyrics") and abs((c.get("duration") or 0) - duration) <= 3:
+                    best = c
+                    break
+        log(f"  Found: {best.get('artistName')} - {best.get('trackName')}"
+            f"  ({'time-synced' if best.get('syncedLyrics') else 'plain'})")
+        return {"plain": best.get("plainLyrics"), "synced": best.get("syncedLyrics")}
+    except Exception as e:
+        log(f"  Lyrics lookup failed: {e}")
+        return None

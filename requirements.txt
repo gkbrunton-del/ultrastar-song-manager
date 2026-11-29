@@ -1,0 +1,18 @@
+numpy
+librosa
+soundfile
+faster-whisper
+pyphen
+mutagen
+# preview window audio playback
+pygame
+# Preview Song video (optional; without them the cover picture is shown)
+opencv-python
+pillow
+sv-ttk>=2.6        # modern Windows 11-style theme for the GUI (optional; falls back to 'clam')
+# optional, much better results (isolates the vocal before pitch/word detection):
+demucs
+# Song Downloads tab: YouTube downloads (keep it current: pip install -U yt-dlp)
+yt-dlp
+# ffmpeg: the system one is used (winget install Gyan.FFmpeg); optional fallback:
+# imageio-ffmpeg

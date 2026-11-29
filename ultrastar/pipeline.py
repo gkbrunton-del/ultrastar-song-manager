@@ -1,0 +1,254 @@
+"""The full MP3 -> UltraStar chart pipeline (generate).
+
+  1. (optional) isolate vocals with Demucs                    audio.py
+  2. detect tempo (UltraStar BPM = 4 x musical BPM)          audio.py
+  3. track pitch (pYIN) + vocal-activity mask                 pitch.py, audio.py
+  4. lyrics: user file / LRCLIB synced / plain                lyrics.py
+  5. words + timestamps with Whisper, aligned to the lyrics   transcribe.py, align.py
+  6. syllables -> pitched notes, key snapping                 notes.py, pitch.py
+  7. line tidying, quantizing, golden notes, header tags      chart.py, metadata.py
+  8. write <out>/<Artist - Title>/<Artist - Title>.txt (+ mp3), and a copy of
+     it as generated in <song>/.autogen/ for the accuracy report     feedback.py
+"""
+import os
+import re
+import shutil
+import tempfile
+
+import numpy as np
+
+from .align import active_frac, align_lyrics, assign_lines
+from .audio import activity_mask, estimate_bpm, frame_rms, separate_vocals
+from .chart import mark_golden, tidy_lines, write_txt
+from .core import LANGS, SR
+from .fill import filler_words, find_wordless_singing, heard_vocable
+from .gpu import DLL_DIRS
+from .lyrics import fetch_lyrics, lrc_to_lines, parse_lrc, parse_lyrics, read_lyrics
+from .metadata import clean_title, collect_tags, guess_artist_title, read_tags
+from .notes import build_notes, quantize
+from .pitch import KEY_NAMES, estimate_key, snap_to_key, track_pitch
+from .transcribe import transcribe
+
+
+PITCH_CACHE_VERSION = 1        # bump when track_pitch changes its output
+
+
+def vocals_cache_path(mp3, out_dir):
+    """Demucs takes minutes, so its vocal track is kept in <out>/.cache, keyed
+    by the song's name, size and date: re-runs of the same file skip it."""
+    st = os.stat(mp3)
+    stem = re.sub(r"[^\w\- ]", "_", os.path.splitext(os.path.basename(mp3))[0])
+    return os.path.join(out_dir, ".cache", f"{stem}.{st.st_size}.{int(st.st_mtime)}.vocals.flac")
+
+
+def save_vocals_cache(src, dst, log):
+    try:
+        import soundfile as sf
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        y, sr = sf.read(src)
+        sf.write(dst + ".part", y, sr, format="FLAC")
+        os.replace(dst + ".part", dst)
+    except Exception as e:                       # a cache is optional
+        log(f"  (couldn't keep the separated vocals for next time: {e})")
+
+
+def add_year_genre(meta, opts, log):
+    """#YEAR/#GENRE: from the audio tags or a carried-over chart, else looked
+    up online (iTunes / MusicBrainz, sources/songinfo.py)."""
+    tags = meta.get("tags") or {}
+    have_year = meta.get("year") or tags.get("YEAR")
+    have_genre = meta.get("genre") or tags.get("GENRE")
+    if have_year and have_genre:
+        return
+    try:
+        from .sources.songinfo import lookup
+        info = lookup(opts.artist, opts.title, log)
+    except Exception as e:                       # optional: never stop a run
+        log(f"  (year/genre lookup skipped: {e})")
+        return
+    if not have_year and info["year"]:
+        meta["year"] = info["year"]
+    if not have_genre and info["genre"]:
+        meta["genre"] = info["genre"]
+    if info["source"]:
+        log(f"  year {meta.get('year') or '?'}, genre {meta.get('genre') or '?'} "
+            f"({info['source']})")
+
+
+def _feedback_archive(txt, log):
+    """Before overwriting a chart: keep it if it was edited by hand (feedback.py)."""
+    try:
+        from .feedback import archive_if_edited
+        archive_if_edited(txt, log)
+    except Exception as e:                       # never stop a run for this
+        log(f"  (couldn't keep the edited chart for the accuracy report: {e})")
+
+
+def _feedback_snapshot(txt, opts, info, log):
+    """Keep the chart as generated, so later manual edits can be measured."""
+    try:
+        from .feedback import save_snapshot
+        save_snapshot(txt, opts, info, log)
+    except Exception as e:
+        log(f"  (couldn't save the auto-generated copy for the accuracy report: {e})")
+
+
+def generate(opts, log=print):
+    import librosa
+    meta = read_tags(opts.mp3)
+    g_artist, g_title = guess_artist_title(opts.mp3, meta)
+    opts.artist = opts.artist.strip() or g_artist      # GUI/CLI values override
+    opts.title = opts.title.strip() or g_title
+    # tags/filenames often hold "Artist - Title" in the title field
+    opts.title = clean_title(opts.artist, opts.title)
+    meta["language"] = LANGS.get(opts.language, opts.language)
+    if os.name == "nt":
+        has_cublas = any(os.path.exists(os.path.join(d, "cublas64_12.dll"))
+                         for d in DLL_DIRS)
+        log(f"CUDA DLL folders registered: {len(DLL_DIRS)}; "
+            f"cublas64_12.dll {'found' if has_cublas else 'NOT found'}")
+        for d in DLL_DIRS:
+            log("  " + d)
+
+    log(f"Loading {opts.mp3}")
+    mix, _ = librosa.load(opts.mp3, sr=SR, mono=True)
+    vocals = mix
+    work_root = os.path.join(opts.out_dir, ".work")    # Demucs scratch files
+    os.makedirs(work_root, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="usmaker_", dir=work_root)
+    try:
+        isolated = False
+        if opts.use_demucs:
+            cached = vocals_cache_path(opts.mp3, opts.out_dir)
+            if os.path.isfile(cached):
+                log(f"Using separated vocals from an earlier run ({os.path.basename(cached)})")
+                vp = cached
+            else:
+                vp = separate_vocals(opts.mp3, tmp, log)
+                if vp:
+                    save_vocals_cache(vp, cached, log)
+            if vp:
+                vocals, _ = librosa.load(vp, sr=SR, mono=True)
+                isolated = True
+            else:
+                log("!" * 60)
+                log("WARNING: vocal isolation failed - working from the full mix.")
+                log("  Expect stray notes where instruments play, and wordless")
+                log("  singing ('nah nah') can't be filled.  See the Demucs error above.")
+                log("!" * 60)
+        bpm = opts.bpm or estimate_bpm(mix, SR, log)
+        pitch_cache = (vocals_cache_path(opts.mp3, opts.out_dir)[:-len(".vocals.flac")]
+                       + f".pitch{PITCH_CACHE_VERSION}.npz") if isolated else None
+        times = None
+        if pitch_cache and os.path.isfile(pitch_cache):
+            try:
+                with np.load(pitch_cache) as d:
+                    times, midi, voiced = d["times"], d["midi"], d["voiced"]
+                log("Using the pitch track from an earlier run")
+            except Exception:
+                times = None
+        if times is None:
+            times, midi, voiced = track_pitch(vocals, log)
+            if pitch_cache:
+                try:
+                    np.savez(pitch_cache, times=times, midi=midi, voiced=voiced)
+                except OSError:
+                    pass
+        act = activity_mask(vocals, voiced, log)
+        audio_end = len(vocals) / SR
+        rms = frame_rms(vocals)
+
+        lyric_lines, windows = None, None
+        fetched = None
+        if opts.lyrics:
+            lyric_lines, windows = read_lyrics(opts.lyrics, opts.keep_backing)
+            if windows and not opts.use_synced:
+                log("  lyrics file has timestamps - ignored (synced lyrics off)")
+                windows = None
+        elif opts.fetch_lyrics:
+            fetched = fetch_lyrics(opts.artist, opts.title, len(mix) / SR, log)
+            if fetched and fetched.get("synced") and opts.use_synced:
+                entries = parse_lrc(fetched["synced"])
+                lines, wins = lrc_to_lines(entries, opts.keep_backing)
+                if len(lines) >= 3:
+                    lyric_lines, windows = lines, wins
+                    log(f"  using time-synced lyrics ({len(lines)} timed lines)")
+            if lyric_lines is None and fetched and fetched.get("plain"):
+                lyric_lines = parse_lyrics(fetched["plain"], opts.keep_backing)
+            if lyric_lines is None and fetched and fetched.get("synced"):
+                lyric_lines, windows = lrc_to_lines(parse_lrc(fetched["synced"]),
+                                                    opts.keep_backing)
+                if not opts.use_synced:
+                    windows = None
+        prompt = " ".join(" ".join(l) for l in lyric_lines)[:400] if lyric_lines else None
+        asr = transcribe(vocals, opts, log, prompt)
+        if not asr:
+            raise RuntimeError("No speech/singing detected by Whisper.")
+        if lyric_lines:
+            log("Aligning supplied lyrics to transcription...")
+            words = align_lyrics(lyric_lines, asr, act, audio_end, opts.include_extras,
+                                 windows, log)
+            log(f"  {sum(1 for w in words if w.extra)} extra sung words kept (not in lyrics)")
+        else:
+            words = [w for w in asr if active_frac(act, w.start, w.end) >= 0.25]
+            log(f"  dropped {len(asr) - len(words)} words heard where nobody is singing")
+            assign_lines(words)
+        if opts.fill_text and isolated and act is not None:
+            # without vocal isolation the guitar would be "sung" too
+            regions = find_wordless_singing(words, voiced, act, midi)
+            if regions:
+                texts = [heard_vocable(r, asr, opts.fill_text) for r in regions]
+                fill = filler_words(regions, voiced, act, opts.fill_text, texts=texts,
+                                    rms=rms)
+                words = sorted(words + fill, key=lambda w: w.start)
+                log(f"Filled {len(regions)} wordless sung passage(s) with "
+                    f"{len(fill)} notes: " +
+                    ", ".join(f"{a:.0f}-{b:.0f}s '{t}'" for (a, b), t in zip(regions, texts)))
+        notes = build_notes(words, times, midi, voiced,
+                            opts.language, opts.octave_shift, rms=rms)
+        if opts.snap_key:
+            key = estimate_key(midi, voiced, act)
+            if key is None:
+                log("Key: not enough singing to detect - pitches left as measured")
+            else:
+                tonic, f1, f2 = key
+                log(f"Key: {KEY_NAMES[tonic]} major / {KEY_NAMES[(tonic + 9) % 12]} minor "
+                    f"({f1 * 100:.0f}% of singing in scale, next best {f2 * 100:.0f}%)")
+                if f1 >= 0.85 and f1 - f2 >= 0.02:
+                    log(f"  snapped {snap_to_key(notes, tonic)} out-of-scale notes")
+                else:
+                    log("  key not clear enough - pitches left as measured")
+        nlines = tidy_lines(notes, max_words=opts.max_line_words)
+        log(f"{nlines} lyric lines (max {opts.max_line_words} words each)")
+        gap_s = notes[0].t0
+        quantize(notes, gap_s, bpm)
+        if opts.golden:
+            k = mark_golden(notes, opts.golden_fraction, opts.title)
+            log(f"Golden notes on {k} phrases")
+
+        name = re.sub(r'[<>:"/\\|?*]', "_", f"{opts.artist} - {opts.title}")
+        out = os.path.join(opts.out_dir, name)
+        os.makedirs(out, exist_ok=True)
+        dst_mp3 = os.path.join(out, name + ".mp3")
+        if not (os.path.exists(dst_mp3) and os.path.samefile(opts.mp3, dst_mp3)):
+            shutil.copyfile(opts.mp3, dst_mp3)
+        txt = os.path.join(out, name + ".txt")
+        meta["tags"] = collect_tags(opts.mp3, out, name, txt, opts.artist, opts.title, log)
+        add_year_genre(meta, opts, log)
+        if fetched:
+            for ext, key_ in (("txt", "plain"), ("lrc", "synced")):
+                if fetched.get(key_):
+                    with open(os.path.join(out, f"fetched_lyrics.{ext}"), "w",
+                              encoding="utf-8") as f:
+                        f.write(fetched[key_])
+        _feedback_archive(txt, log)
+        write_txt(txt, opts, notes, bpm, int(round(gap_s * 1000)), name + ".mp3", meta)
+        _feedback_snapshot(txt, opts, dict(bpm=bpm, gap_ms=int(round(gap_s * 1000)),
+                                           notes=len(notes), isolated=isolated,
+                                           lyrics_source=("file" if opts.lyrics else
+                                                          "lrclib" if lyric_lines else "whisper"),
+                                           synced=bool(windows)), log)
+        log(f"Done: {len(notes)} notes -> {txt}")
+        return txt
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

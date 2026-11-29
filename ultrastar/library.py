@@ -1,0 +1,260 @@
+"""The song library: a folder of "Artist - Title" song folders.
+
+Scans it into rows for the Inventory tab (what each folder has: chart, mp3,
+video, cover), and does the folder-level edits: rename a song (folder, files
+and chart header), set a header tag, and send a folder to the Recycle Bin.
+No Tk here, so it is easy to test."""
+import os
+import re
+from dataclasses import dataclass
+
+from .chart import read_header
+from .metadata import IMAGE_EXT, VIDEO_EXT, read_tags
+
+AUDIO_EXT = (".mp3", ".ogg", ".m4a", ".wav", ".flac", ".opus")
+
+
+def song_name(artist, title):
+    """Folder and file stem for a song: 'Artist - Title' without characters
+    Windows doesn't allow (same rule as pipeline.generate)."""
+    return re.sub(r'[<>:"/\\|?*]', "_", f"{artist.strip()} - {title.strip()}")
+
+
+@dataclass
+class SongEntry:
+    folder: str
+    artist: str = ""
+    title: str = ""
+    year: str = ""
+    genre: str = ""
+    chart: str = ""        # paths ("" = missing)
+    mp3: str = ""
+    video: str = ""
+    cover: str = ""
+
+    @property
+    def name(self):
+        return os.path.basename(self.folder)
+
+    @property
+    def missing(self):
+        return [k for k in ("cover", "video", "mp3", "chart") if not getattr(self, k)]
+
+
+def _decode(raw):
+    try:
+        return raw.decode("utf-8-sig"), "utf-8"
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace"), "cp1252"
+
+
+def _is_chart_name(fn):
+    low = fn.lower()
+    return (low.endswith(".txt") and not low.startswith("fetched_lyrics")
+            and not low.endswith(".orig.txt"))
+
+
+def _pick(folder, files, tag_value, exts, stem, skip=()):
+    """The file a header tag names, else <stem><ext>, else the first file
+    with a matching extension (ignoring names containing any of `skip`)."""
+    if tag_value and os.path.isfile(os.path.join(folder, tag_value)):
+        return os.path.join(folder, tag_value)
+    found = [f for f in files if f.lower().endswith(exts)
+             and not any(s in f.lower() for s in skip)]
+    for f in found:
+        if os.path.splitext(f)[0].lower() == stem.lower():
+            return os.path.join(folder, f)
+    return os.path.join(folder, found[0]) if found else ""
+
+
+def read_song(folder):
+    """-> SongEntry for one song folder."""
+    name = os.path.basename(os.path.normpath(folder))
+    try:
+        files = sorted(f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f)))
+    except OSError:
+        files = []
+    chart, hdr = "", {}
+    charts = [f for f in files if _is_chart_name(f)]
+    charts.sort(key=lambda f: (os.path.splitext(f)[0].lower() != name.lower(), f.lower()))
+    for f in charts:
+        h = read_header(os.path.join(folder, f))
+        if h:
+            chart, hdr = os.path.join(folder, f), h
+            break
+    e = SongEntry(folder=folder, chart=chart)
+    if " - " in name:
+        f_artist, f_title = (s.strip() for s in name.split(" - ", 1))
+    else:
+        f_artist, f_title = "", name
+    e.artist = hdr.get("ARTIST") or f_artist
+    e.title = hdr.get("TITLE") or f_title
+    e.mp3 = _pick(folder, files, hdr.get("MP3"), AUDIO_EXT, name)
+    e.video = _pick(folder, files, hdr.get("VIDEO"), VIDEO_EXT, name)
+    e.cover = _pick(folder, files, hdr.get("COVER"), IMAGE_EXT, name, skip=("[bg]",))
+    e.year, e.genre = hdr.get("YEAR", ""), hdr.get("GENRE", "")
+    if (not e.year or not e.genre) and e.mp3:
+        tags = read_tags(e.mp3)
+        e.year = e.year or tags.get("year", "")
+        e.genre = e.genre or tags.get("genre", "")
+    return e
+
+
+def song_folders(root):
+    try:
+        names = sorted(os.listdir(root), key=str.casefold)
+    except OSError:
+        return []
+    return [os.path.join(root, n) for n in names
+            if not n.startswith(".") and os.path.isdir(os.path.join(root, n))]
+
+
+def scan(root):
+    """-> [SongEntry] for every song folder directly under root."""
+    return [read_song(f) for f in song_folders(root)]
+
+
+# ------------------------------------------------------------- editing ---
+def _rewrite_header(chart, change):
+    """Apply change(dict of header tags) to a chart, keeping its encoding,
+    line order and every non-header line."""
+    with open(chart, "rb") as f:
+        text, enc = _decode(f.read())
+    lines = text.splitlines()
+    head = 0
+    while head < len(lines) and lines[head].startswith("#"):
+        head += 1
+    tags = {}
+    for ln in lines[:head]:
+        k, _, v = ln[1:].partition(":")
+        tags[k.strip().upper()] = v.strip()
+    new = change(dict(tags))
+    out = []
+    for ln in lines[:head]:
+        k = ln[1:].partition(":")[0].strip().upper()
+        if k in new:
+            out.append(f"#{ln[1:].partition(':')[0]}:{new[k]}")
+        # tags removed by change() are dropped
+    for k, v in new.items():
+        if k not in tags:
+            # new tags go after #MP3 (or at the end of the header)
+            at = next((i + 1 for i, ln in enumerate(out) if ln.upper().startswith("#MP3:")),
+                      len(out))
+            out.insert(at, f"#{k}:{v}")
+    with open(chart, "w", encoding=enc, errors="replace", newline="\n") as f:
+        f.write("\n".join(out + lines[head:]) + "\n")
+
+
+def set_header_tag(chart, key, value):
+    def change(tags):
+        tags[key.upper()] = value
+        return tags
+    _rewrite_header(chart, change)
+
+
+def set_year_genre(entry, year="", genre=""):
+    """Write year/genre into the song's chart header (or, without a chart,
+    the MP3's tags).  Blank values are left alone.  -> what was written."""
+    vals = {k: v for k, v in (("YEAR", year), ("GENRE", genre)) if v}
+    if not vals:
+        return {}
+    if entry.chart:
+        def change(tags):
+            tags.update(vals)
+            return tags
+        _rewrite_header(entry.chart, change)
+    elif entry.mp3:
+        import mutagen
+        f = mutagen.File(entry.mp3, easy=True)
+        if f is None:
+            raise OSError(f"can't write tags to {os.path.basename(entry.mp3)}")
+        if f.tags is None:
+            f.add_tags()
+        if "YEAR" in vals:
+            f["date"] = vals["YEAR"]
+        if "GENRE" in vals:
+            f["genre"] = vals["GENRE"]
+        f.save()
+    else:
+        raise OSError("the song has no chart or MP3 to store year/genre in")
+    return vals
+
+
+def rename_song(folder, artist, title):
+    """Rename a song: folder, the files named after it ("Old - Name.mp3",
+    "Old - Name [BG].jpg", "Old - Name.txt.orig"...) and the chart's
+    #ARTIST/#TITLE and file tags.  -> the new folder path.
+    Raises FileExistsError when another song already has the new name."""
+    artist, title = artist.strip(), title.strip()
+    if not artist or not title:
+        raise ValueError("Artist and Title can't be empty")
+    old = os.path.basename(os.path.normpath(folder))
+    new = song_name(artist, title)
+    parent = os.path.dirname(os.path.normpath(folder))
+    dst = os.path.join(parent, new)
+    if os.path.exists(dst) and os.path.normcase(dst) != os.path.normcase(folder) \
+            and not (os.path.isdir(dst) and os.path.samefile(dst, folder)):
+        raise FileExistsError(f'"{new}" already exists in the library')
+
+    def renamed(fn):
+        if new != old and fn.lower().startswith(old.lower()) and \
+                fn[len(old):len(old) + 1] in (".", " ", "["):
+            return new + fn[len(old):]
+        return fn
+
+    entry = read_song(folder)
+    if entry.chart:
+        def change(tags):
+            tags["ARTIST"], tags["TITLE"] = artist, title
+            for k in ("MP3", "COVER", "VIDEO", "BACKGROUND"):
+                if tags.get(k):
+                    tags[k] = renamed(tags[k])
+            return tags
+        _rewrite_header(entry.chart, change)
+    for fn in os.listdir(folder):
+        to = renamed(fn)
+        if to != fn:
+            os.rename(os.path.join(folder, fn), os.path.join(folder, to))
+    if os.path.normpath(dst) != os.path.normpath(folder):
+        os.rename(folder, dst)
+    return dst
+
+
+def send_to_trash(path):
+    """Move a file or folder to the Recycle Bin (Windows) or the desktop's
+    trash (send2trash, if installed).  Never deletes outright."""
+    path = os.path.abspath(path)
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class SHFILEOPSTRUCTW(ctypes.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
+                        ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
+                        ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL),
+                        ("hNameMappings", ctypes.c_void_p),
+                        ("lpszProgressTitle", wintypes.LPCWSTR)]
+        FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI = \
+            3, 0x4, 0x10, 0x40, 0x400
+        op = SHFILEOPSTRUCTW(None, FO_DELETE, path + "\0", None,
+                             FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+                             False, None, None)
+        rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+        if rc or op.fAnyOperationsAborted or os.path.exists(path):
+            raise OSError(f"couldn't move {path} to the Recycle Bin (code {rc})")
+        return
+    try:
+        from send2trash import send2trash
+    except ImportError:
+        raise OSError("no trash available here (pip install send2trash)") from None
+    send2trash(path)
+
+
+def open_folder(path):
+    """Show a folder in Explorer (Finder / the file manager elsewhere)."""
+    import subprocess
+    import sys
+    if os.name == "nt":
+        os.startfile(path)            # noqa: S606 - the user's own folder
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])

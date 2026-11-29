@@ -1,0 +1,93 @@
+"""batch.process_item: download -> mp3 + silent mp4 + cover -> generate."""
+import os
+
+from ultrastar import batch, pipeline
+from ultrastar.core import Options
+
+
+def fake_sources(monkeypatch, calls):
+    def download(url, stem, progress, ffmpeg):
+        progress("Downloading 50%")
+        p = stem + ".mp4"
+        open(p, "wb").write(b"video")
+        calls.append("download")
+        return p, {"vcodec": "avc1", "thumbnail": "thumb"}
+
+    def mp3(video, dst, artist, title, ffmpeg):
+        open(dst, "wb").write(b"mp3")
+        calls.append("mp3")
+        return dst
+
+    def silent(video, dst, vcodec, ffmpeg):
+        assert vcodec == "avc1"
+        open(dst, "wb").write(b"silent")
+        calls.append("silent")
+        return dst
+
+    def auto_cover(artist, title, dst, fallback, log):
+        open(dst, "wb").write(b"jpg")
+        return dst, "iTunes: x"
+    monkeypatch.setattr(batch.audio_extract, "find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(batch.video, "download", download)
+    monkeypatch.setattr(batch.audio_extract, "extract_mp3", mp3)
+    monkeypatch.setattr(batch.audio_extract, "silent_video", silent)
+    monkeypatch.setattr(batch.cover, "auto_cover", auto_cover)
+
+
+def test_process_item_makes_song_folder_and_generates(tmp_path, monkeypatch):
+    calls, logs = [], []
+    fake_sources(monkeypatch, calls)
+    seen = {}
+
+    def generate(opts, log):
+        seen["opts"] = opts
+        return os.path.join(opts.out_dir, "Oasis - Wonderwall", "Oasis - Wonderwall.txt")
+    monkeypatch.setattr(pipeline, "generate", generate)
+    item = {"url": "u", "artist": "Oasis", "title": "Wonderwall", "library": str(tmp_path),
+            "key": 3, "generate": True, "opts": Options(mp3="", lyrics="old.txt")}
+    res = batch.process_item(item, logs.append)
+    folder = tmp_path / "Oasis - Wonderwall"
+    assert sorted(os.listdir(folder)) == ["Oasis - Wonderwall.jpg", "Oasis - Wonderwall.mp3",
+                                          "Oasis - Wonderwall.mp4"]
+    assert res.endswith("Oasis - Wonderwall.txt")
+    o = seen["opts"]
+    assert o.mp3 == str(folder / "Oasis - Wonderwall.mp3") and o.out_dir == str(tmp_path)
+    assert o.lyrics == "" and item["opts"].lyrics == "old.txt"     # a copy was changed
+    assert "@status Downloading 50%" in logs and "@status Generating UltraStar file" in logs
+    assert not os.path.exists(batch.work_dir(str(tmp_path), 3))
+    assert calls == ["download", "mp3", "silent"]
+
+
+def test_existing_folder_is_skipped_untouched(tmp_path, monkeypatch):
+    calls = []
+    fake_sources(monkeypatch, calls)
+    (tmp_path / "Oasis - Wonderwall").mkdir()
+    (tmp_path / "Oasis - Wonderwall" / "keep.txt").write_text("mine")
+    res = batch.process_item({"url": "u", "artist": "Oasis", "title": "Wonderwall",
+                              "library": str(tmp_path), "generate": True, "opts": None},
+                             lambda m: None)
+    assert res.startswith(batch.SKIPPED) and calls == []
+    assert os.listdir(tmp_path / "Oasis - Wonderwall") == ["keep.txt"]
+
+
+def test_failed_download_leaves_no_folder(tmp_path, monkeypatch):
+    calls = []
+    fake_sources(monkeypatch, calls)
+
+    def boom(*a, **k):
+        raise RuntimeError("video unavailable")
+    monkeypatch.setattr(batch.video, "download", boom)
+    try:
+        batch.process_item({"url": "u", "artist": "A", "title": "B", "library": str(tmp_path),
+                            "key": 1}, lambda m: None)
+    except RuntimeError:
+        pass
+    assert not (tmp_path / "A - B").exists()
+    assert not os.path.exists(batch.work_dir(str(tmp_path), 1))
+
+
+def test_no_generate_returns_folder(tmp_path, monkeypatch):
+    fake_sources(monkeypatch, [])
+    res = batch.process_item({"url": "u", "artist": "A", "title": "B", "library": str(tmp_path),
+                              "generate": False}, lambda m: None)
+    assert res == str(tmp_path / "A - B")

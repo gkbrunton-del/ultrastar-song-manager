@@ -1,0 +1,147 @@
+"""Wordless singing: "nah nah nah", "ooh", humming.
+
+Online lyrics leave these out and Whisper rarely writes them down, so whole
+sung passages (e.g. the "nah nah" section of Champagne Supernova) went
+missing.  This finds stretches where the isolated vocal is clearly singing
+but no word was placed, and fills them with one filler syllable per sung
+note: the vocable Whisper heard there ("ooh", "la", "yeah"...) if any,
+otherwise the chosen filler word (default "nah").  Needs the Demucs vocal-activity mask; without vocal
+isolation the guitar would be "sung" too, so nothing is filled.
+"""
+import re
+
+import numpy as np
+
+from .core import HOP_S, Word
+
+
+def _runs(mask):
+    """[(start_index, end_index)] of True runs."""
+    if not len(mask):
+        return []
+    d = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
+    return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
+
+
+def find_wordless_singing(words, voiced, act, midi=None, min_len=2.0, pad=0.4,
+                          bridge=0.5):
+    """Sung stretches with no words: [(start_s, end_s)].
+
+    A stretch counts when, after joining voiced bits less than `bridge`
+    seconds apart, it holds at least `min_len` seconds of active singing that
+    is at least `pad` seconds away from every placed word, lies within the
+    lyrics (not in an instrumental intro/outro after the last line), and (if
+    `midi` is given) its pitch is within an octave of the range the words were
+    sung in (backing "nah"s are often an octave off the lead; pYIN also slips
+    octaves, so only pitches far outside that are taken as instruments)."""
+    if act is None:
+        return []
+    n = min(len(act), len(voiced))
+    covered = np.zeros(n, dtype=bool)
+    for w in words:
+        covered[max(0, int((w.start - pad) / HOP_S)):max(0, int((w.end + pad) / HOP_S) + 1)] = True
+    sing = act[:n] & voiced[:n] & ~covered
+    if words:                      # only between the first and last lyric
+        first = min(w.start for w in words)
+        last = max(w.end for w in words)
+        sing[:max(0, int(first / HOP_S))] = False
+        sing[int((last + 1.0) / HOP_S):] = False
+    # sung pitch range of the real words (to reject leaking instruments)
+    lo = hi = None
+    if midi is not None:
+        wp = midi[:n][covered & voiced[:n] & ~np.isnan(midi[:n])]
+        if len(wp) > 50:
+            lo, hi = np.percentile(wp, 5) - 12, np.percentile(wp, 95) + 12
+    gap = int(bridge / HOP_S)
+    merged = []
+    for a, b in _runs(sing):
+        if merged and a - merged[-1][1] <= gap and not covered[merged[-1][1]:a].any():
+            merged[-1][1] = b
+        else:
+            merged.append([a, b])
+    out = []
+    for a, b in merged:
+        if sing[a:b].sum() * HOP_S < min_len:
+            continue
+        if lo is not None:
+            seg = midi[a:b][sing[a:b]]
+            seg = seg[~np.isnan(seg)]
+            if not len(seg) or not (lo <= np.median(seg) <= hi):
+                continue
+        out.append((a * HOP_S, b * HOP_S))
+    return out
+
+
+VOCABLES = {"oh", "ooh", "oo", "ah", "aah", "na", "nah", "la", "da", "doo", "do",
+            "dum", "yeah", "hey", "whoa", "woah", "woo", "mm", "mmm", "hmm",
+            "hm", "ha", "ay", "eh", "uh", "sha", "ba", "bop", "shoo"}
+
+
+def heard_vocable(region, asr, default="nah"):
+    """The 'ooh'/'la'/'yeah' Whisper heard most in this stretch, else `default`."""
+    s, e = region
+    counts = {}
+    for w in asr or []:
+        t = re.sub(r"[^a-z]", "", w.text.lower())
+        t = re.sub(r"(.)\1{2,}", r"\1\1", t)          # "ooooh" -> "ooh"
+        if w.end > s and w.start < e and t in VOCABLES:
+            counts[t] = counts.get(t, 0) + 1
+    return max(counts, key=counts.get) if counts else default
+
+
+def _dips(db, a, b, min_depth=4.0, min_space=0.6, win=0.3):
+    """Frames in [a, b) where the level dips by `min_depth` dB below the
+    loudest point on both sides (within `win` s): a new "nah" being sung
+    without a breath in between."""
+    w, sp = int(win / HOP_S), int(min_space / HOP_S)
+    sm = np.convolve(db, np.ones(5) / 5, "same")
+    out = []
+    for i in range(a + sp, b - sp):
+        if sm[i] != sm[max(a, i - w):min(b, i + w)].min():
+            continue
+        left, right = sm[max(a, i - w):i].max(), sm[i + 1:min(b, i + w + 1)].max()
+        if min(left, right) - sm[i] >= min_depth and (not out or i - out[-1] >= sp):
+            out.append(i)
+    return out
+
+
+def filler_words(regions, voiced, act, text="nah", line_gap=0.8, min_note=0.2,
+                 split_gap=0.15, texts=None, rms=None):
+    """One filler word per sung note in each region; a new line after pauses
+    longer than `line_gap`.  `texts` optionally gives each region its own word
+    (see heard_vocable).  Words are marked extra (not from the lyrics)."""
+    words, line = [], 1_000_000.0
+    n = min(len(act), len(voiced))
+    sing = act[:n] & voiced[:n]
+    for ri, (s, e) in enumerate(regions):
+        text_r = texts[ri] if texts else text
+        a, b = int(s / HOP_S), min(int(e / HOP_S), n)
+        # tiny unvoiced breaks (< split_gap) don't separate notes
+        notes = []
+        for r0, r1 in _runs(sing[a:b]):
+            if notes and (r0 - notes[-1][1]) * HOP_S < split_gap:
+                notes[-1][1] = r1
+            else:
+                notes.append([r0, r1])
+        if rms is not None:            # split long notes at level dips
+            db = 20 * np.log10(np.asarray(rms[:n], dtype=float) + 1e-8)
+            split = []
+            for r0, r1 in notes:
+                cuts = _dips(db, a + r0, a + r1) if (r1 - r0) * HOP_S > 0.8 else []
+                edges = [r0] + [c - a for c in cuts] + [r1]
+                split += [[x, y] for x, y in zip(edges, edges[1:])]
+            notes = split
+        prev_end = None
+        first = True
+        for r0, r1 in notes:
+            t0, t1 = (a + r0) * HOP_S, (a + r1) * HOP_S
+            if t1 - t0 < min_note:
+                continue
+            if prev_end is not None and t0 - prev_end > line_gap:
+                line += 1
+                first = True
+            words.append(Word(text_r.capitalize() if first else text_r.lower(), t0, t1,
+                              line=line, prob=0.0, extra=True))
+            first, prev_end = False, t1
+        line += 1
+    return words

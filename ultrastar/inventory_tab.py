@@ -1,0 +1,785 @@
+"""The "UltraStar Inventory" tab: every song folder in the library with what
+it has (cover, video, music, UltraStar file), a filter that narrows the list
+as you type, and actions on the selected song.  Actions are buttons (enabled
+once a row is selected) and the same in a right-click menu; Generate, Rename
+and Delete ask for confirmation first."""
+import os
+import shutil
+
+from . import library
+from .table import Column, Table
+
+FILTERS = ("All songs", "Missing anything", "Missing cover", "Missing video",
+           "Missing music", "Missing UltraStar file")
+_MISSING = {"Missing cover": "cover", "Missing video": "video",
+            "Missing music": "mp3", "Missing UltraStar file": "chart"}
+
+COLUMNS = [Column("sel", "", 36, kind="select"),
+           Column("artist", "Artist", 150, stretch=2),
+           Column("title", "Title", 170, stretch=3),
+           Column("year", "Year", 64),
+           Column("genre", "Genre", 110, stretch=1),
+           Column("cover", "Cover", 66, kind="check"),
+           Column("video", "Video", 66, kind="check"),
+           Column("mp3", "Music", 66, kind="check"),
+           Column("chart", "UltraStar", 84, kind="check")]
+
+
+def to_row(e):
+    return {"id": e.folder, "artist": e.artist, "title": e.title, "year": e.year,
+            "genre": e.genre, "cover": bool(e.cover), "video": bool(e.video),
+            "mp3": bool(e.mp3), "chart": bool(e.chart), "entry": e}
+
+
+def matches(row, words, show="All songs"):
+    """Live filter: every typed word must appear in artist/title/year/genre
+    (any order, any case); `show` narrows to songs missing something."""
+    e = row["entry"]
+    if show == "Missing anything" and not e.missing:
+        return False
+    if show in _MISSING and row[_MISSING[show]]:
+        return False
+    hay = " ".join((row["artist"], row["title"], row["year"], row["genre"],
+                    e.name)).casefold()
+    return all(w in hay for w in words)
+
+
+class InventoryTab:
+    def __init__(self, parent, app):
+        import tkinter as tk
+        from tkinter import ttk
+        self.tk, self.ttk = tk, ttk
+        self.app, self.root = app, app.root
+        self.all_rows = []
+        self.scanning = False
+        self._after = None
+        f = ttk.Frame(parent, padding=(0, 10, 0, 0))
+        f.pack(fill="both", expand=True)
+        self.frame = f
+
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Label(bar, text="Filter").pack(side="left", padx=(0, 8))
+        self.query = tk.StringVar()
+        box = ttk.Frame(bar)                 # entry + its clear button stay together
+        box.pack(side="left")
+        self.search = ttk.Entry(box, textvariable=self.query, width=34)
+        self.search.pack(side="left")
+        self.clear_btn = ttk.Button(box, text="\u00d7", width=3, command=self.clear_filter)
+        self.query.trace_add("write", lambda *_: self._refilter_soon())
+        self.query.trace_add("write", lambda *_: self._show_clear())
+        self.search.bind("<Escape>", lambda e: self.clear_filter())
+        self.search.bind("<Down>", lambda e: (self.table.canvas.focus_set(),
+                                              self.table.move(1)))
+        self.show = tk.StringVar(value=FILTERS[0])
+        cb = ttk.Combobox(bar, textvariable=self.show, values=FILTERS, state="readonly",
+                          width=22)
+        cb.pack(side="left", padx=(10, 0))
+        cb.bind("<<ComboboxSelected>>", lambda e: self.refilter())
+        self.count = ttk.Label(bar, text="", style="Sub.TLabel")
+        self.count.pack(side="left", padx=(12, 0))
+        self.rescan_btn = ttk.Button(bar, text="Rescan", command=self.rescan)
+        self.rescan_btn.pack(side="right")
+
+        self.table = Table(f, COLUMNS)
+        self.table.empty_text = "No songs found. Pick your song library folder above."
+        self.table.frame.pack(fill="both", expand=True)
+        self.table.on_select = lambda row: self.update_buttons()
+        self.table.on_menu = self.popup
+        self.table.on_activate = lambda row: row and self.load()
+        self.table.sort("artist", desc=False)
+
+        # ---- ticked songs: batch actions (only on the ticked rows)
+        batch = ttk.Frame(f)
+        batch.pack(fill="x", pady=(10, 0))
+        ttk.Label(batch, text="Ticked songs").pack(side="left", padx=(0, 8))
+        ttk.Button(batch, text="All", width=5,
+                   command=lambda: self.table.check_all(True)).pack(side="left")
+        ttk.Button(batch, text="None", width=6,
+                   command=lambda: self.table.check_all(False)).pack(side="left", padx=(6, 0))
+        self.ticked = ttk.Label(batch, text="", style="Sub.TLabel", width=12)
+        self.ticked.pack(side="left", padx=(10, 6))
+        self.gen_btn = ttk.Button(batch, text="Generate...", command=self.generate_checked)
+        self.covers_btn = ttk.Button(batch, text="Find Covers", command=self.find_missing_covers)
+        self.info_btn = ttk.Button(batch, text="Fill Year/Genre", command=self.fill_missing_info)
+        self.report_btn = ttk.Button(batch, text="Accuracy Report",
+                                     command=self.accuracy_report)
+        self.del_btn = ttk.Button(batch, text="Delete...", command=self.delete_checked)
+        for b in (self.gen_btn, self.covers_btn, self.info_btn, self.report_btn, self.del_btn):
+            b.pack(side="left", padx=(8, 0))
+        self.batch_buttons = (self.gen_btn, self.covers_btn, self.info_btn, self.report_btn,
+                              self.del_btn)
+        self.table.on_check = self.update_buttons
+
+        # ---- the highlighted song
+        btns = ttk.Frame(f)
+        btns.pack(fill="x", pady=(8, 0))
+        ttk.Label(btns, text="Selected song").pack(side="left", padx=(0, 8))
+        self.actions = [
+            ("Load into Editor", self.load, "row", True),
+            ("Preview Song", self.preview, "playable", True),
+            ("Chart Editor", self.chart_editor, "chart", True),
+            ("Open Folder", self.open_folder, "row", True),
+            ("Find Cover...", self.find_cover, "row", True),
+            ("Year/Genre...", self.year_genre, "row", True),
+            ("Rename...", self.rename, "row", True),
+            (None, None, None, False),
+            ("Generate UltraStar File...", self.generate, "mp3", False),
+            ("Delete...", self.delete, "row", False),
+        ]
+        self.buttons = {}
+        for text, cmd, _need, as_button in self.actions:
+            if as_button and text:
+                b = ttk.Button(btns, text=text, command=cmd,
+                               style="Accent.TButton" if text == "Load into Editor" else "TButton")
+                b.pack(side="left", padx=(0, 8))
+                self.buttons[text] = b
+        self.status = ttk.Label(f, text="", style="Status.TLabel", anchor="w")
+        self.status.pack(fill="x", pady=(6, 0))
+        self.gen_queue, self.gen_total = [], 0
+        self.menu = tk.Menu(self.root, tearoff=0)
+        self.update_buttons()
+
+    # ------------------------------------------------------------ scan ---
+    def rescan(self, quiet=False):
+        root_dir = self.app.library()
+        if self.scanning or not root_dir:
+            return
+        self.scanning = True
+        self.rescan_btn.state(["disabled"])
+        if not quiet:
+            self.status.config(text="Scanning...")
+
+        def done(entries):
+            self.scanning = False
+            self.rescan_btn.state(["!disabled"])
+            self.all_rows = [to_row(e) for e in entries]
+            self.refilter()
+            self.status.config(text="")
+
+        def failed(err):
+            self.scanning = False
+            self.rescan_btn.state(["!disabled"])
+            self.status.config(text=f"Scan failed: {err}")
+        self.app.run_bg(lambda report: library.scan(root_dir), done, failed)
+
+    def refresh_folder(self, old, new=None):
+        """Re-read one song folder (after a rename, cover, delete)."""
+        new = new or old
+        self.all_rows = [r for r in self.all_rows if r["id"] != old]
+        if os.path.isdir(new):
+            self.all_rows.append(to_row(library.read_song(new)))
+        self.refilter()
+        if os.path.isdir(new):
+            self.table.select(new)
+
+    def _show_clear(self):
+        """The X button shows only while there is something to clear."""
+        if self.query.get():
+            if not self.clear_btn.winfo_ismapped():
+                self.clear_btn.pack(side="left", padx=(4, 0))
+        else:
+            self.clear_btn.pack_forget()
+
+    def clear_filter(self):
+        self.query.set("")
+        self.refilter()
+        self.search.focus_set()
+
+    def _refilter_soon(self):
+        if self._after:
+            self.root.after_cancel(self._after)
+        self._after = self.root.after(120, self.refilter)
+
+    def refilter(self):
+        self._after = None
+        words = self.query.get().casefold().split()
+        rows = [r for r in self.all_rows if matches(r, words, self.show.get())]
+        self.table.set_rows(rows)
+        n, total = len(rows), len(self.all_rows)
+        self.count.config(text=f"{total} songs" if n == total else f"{n} of {total} songs")
+        self.update_buttons()
+
+    # --------------------------------------------------------- actions ---
+    def entry(self):
+        row = self.table.selected_row()
+        return row["entry"] if row else None
+
+    def _ok(self, need, e):
+        if e is None:
+            return False
+        return {"row": True, "chart": bool(e.chart), "mp3": bool(e.mp3),
+                "playable": bool(e.chart and e.mp3)}[need]
+
+    def checked(self):
+        """SongEntry of every ticked row (also those hidden by the filter)."""
+        ids = self.table.checked
+        return [r["entry"] for r in self.all_rows if r["id"] in ids]
+
+    def update_buttons(self):
+        live = {r["id"] for r in self.all_rows}
+        self.table.checked &= live
+        n = len(self.table.checked)
+        self.ticked.config(text=f"{n} ticked" if n else "none ticked")
+        busy = bool(self.gen_total)
+        for b in self.batch_buttons:
+            b.state(["!disabled"] if n and not busy else ["disabled"])
+        e = self.entry()
+        for text, _cmd, need, _b in self.actions:
+            if text in self.buttons:
+                self.buttons[text].state(["!disabled"] if self._ok(need, e) else ["disabled"])
+
+    def popup(self, event, row):
+        e = row["entry"]
+        m = self.menu
+        m.delete(0, "end")
+        for text, cmd, need, _b in self.actions:
+            if text is None:
+                m.add_separator()
+            else:
+                m.add_command(label=text, command=cmd,
+                              state="normal" if self._ok(need, e) else "disabled")
+        m.add_separator()
+        m.add_command(label="Untick" if row["id"] in self.table.checked else "Tick",
+                      command=lambda: self.table.toggle(row["id"]))
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
+
+    def load(self):
+        e = self.entry()
+        if e:
+            self.app.load_in_editor(e)
+
+    def preview(self):
+        e = self.entry()
+        if e and e.chart:
+            self.app.song_preview(e.chart)
+
+    def chart_editor(self):
+        e = self.entry()
+        if e and e.chart:
+            self.app.chart_editor(e.chart)
+
+    def open_folder(self):
+        e = self.entry()
+        if e:
+            try:
+                library.open_folder(e.folder)
+            except Exception as err:
+                self.status.config(text=f"Couldn't open the folder: {err}")
+
+    def generate(self):
+        from tkinter import messagebox
+        e = self.entry()
+        if not e or not e.mp3:
+            return
+        if self.app.editor_running() or self.app.downloads_running():
+            messagebox.showinfo("UltraStar Maker", "A song is already being generated. "
+                                "Wait for it to finish (or stop it) first.", parent=self.root)
+            return
+        msg = f"Generate a new UltraStar file for\n\n{e.name}\n\nwith the settings on the " \
+              "UltraStar Editor tab?"
+        if e.chart:
+            msg += (f"\n\nThis REPLACES the existing chart {os.path.basename(e.chart)}"
+                    " (a copy is kept as .bak if there isn't one already).")
+        if not messagebox.askyesno("Generate UltraStar file", msg, icon="warning",
+                                   default="no", parent=self.root):
+            return
+        if e.chart:
+            bak = e.chart + ".bak"
+            if not os.path.exists(bak):
+                shutil.copyfile(e.chart, bak)
+        self.app.generate(e)
+
+    def rename(self):
+        from tkinter import messagebox
+        e = self.entry()
+        if not e:
+            return
+        got = ask_artist_title(self.root, "Rename song", e.artist, e.title)
+        if not got:
+            return
+        artist, title = got
+        new = library.song_name(artist, title)
+        if new == e.name and (artist, title) == (e.artist, e.title):
+            return
+        if not messagebox.askyesno(
+                "Rename song", f"Rename\n\n{e.name}\n\nto\n\n{new}\n\nThis renames the folder "
+                "and its files and updates the chart's Artist/Title.", icon="warning",
+                default="no", parent=self.root):
+            return
+        try:
+            dst = library.rename_song(e.folder, artist, title)
+        except Exception as err:
+            messagebox.showerror("Rename song", f"Couldn't rename: {err}", parent=self.root)
+            return
+        self.status.config(text=f"Renamed to {new}")
+        self.refresh_folder(e.folder, dst)
+
+    def delete(self):
+        from tkinter import messagebox
+        e = self.entry()
+        if not e:
+            return
+        try:
+            n = len(os.listdir(e.folder))
+        except OSError:
+            n = 0
+        if not messagebox.askyesno(
+                "Delete song", f"Send the folder\n\n{e.name}\n\nand its {n} file(s) to the "
+                "Recycle Bin?", icon="warning", default="no", parent=self.root):
+            return
+        try:
+            library.send_to_trash(e.folder)
+        except Exception as err:
+            messagebox.showerror("Delete song", str(err), parent=self.root)
+            return
+        self.status.config(text=f"{e.name} moved to the Recycle Bin")
+        self.refresh_folder(e.folder)
+
+    def find_cover(self):
+        e = self.entry()
+        if e:
+            CoverDialog(self.app, e, lambda: self.refresh_folder(e.folder))
+
+    def year_genre(self):
+        """Look the song's year and genre up online, then let the user check
+        or edit them before anything is written."""
+        from .sources import songinfo
+        e = self.entry()
+        if not e:
+            return
+        self.status.config(text=f"Looking up year and genre for {e.name}...")
+        notes = []
+
+        def done(info):
+            self.status.config(text="")
+            found = info["year"] or info["genre"]
+            note = (f"Found online ({info['source']}). Check them, then Save."
+                    if found else "Nothing found online" +
+                    (f": {notes[0].strip()}" if notes else "") + ". You can type them in.")
+            got = ask_fields(self.root, f"Year and genre: {e.name}",
+                             [("Year", info["year"] or e.year), ("Genre", info["genre"] or e.genre)],
+                             note)
+            if not got or (got[0] == e.year and got[1] == e.genre):
+                return
+            try:
+                library.set_year_genre(e, *got)
+            except Exception as err:
+                self.status.config(text=f"Couldn't save: {err}")
+                return
+            self.status.config(text=f"Saved year/genre for {e.name}")
+            self.refresh_folder(e.folder)
+
+        def failed(err):
+            self.status.config(text=f"Lookup failed: {err}")
+        self.app.run_bg(lambda report: songinfo.lookup(e.artist, e.title, notes.append),
+                        done, failed)
+
+    def fill_missing_info(self):
+        from tkinter import messagebox
+
+        from .sources import songinfo
+        todo = [e for e in self.checked()
+                if (not e.year or not e.genre) and (e.chart or e.mp3)]
+        if not todo:
+            self.status.config(text="Every ticked song already has a year and genre.")
+            return
+        if not messagebox.askyesno(
+                "Fill year/genre", f"Look up the year and genre online for {len(todo)} "
+                "ticked song(s) and write the missing values into their UltraStar files (or MP3 tags "
+                "when there is no UltraStar file)?\n\nValues already there are kept.",
+                parent=self.root):
+            return
+        self.info_btn.state(["disabled"])
+
+        def work(report):
+            filled = 0
+            for i, e in enumerate(todo, 1):
+                report(f"Year/genre: {i}/{len(todo)} {e.name}")
+                info = songinfo.lookup(e.artist, e.title)
+                got = library.set_year_genre(e, "" if e.year else info["year"],
+                                             "" if e.genre else info["genre"])
+                filled += bool(got)
+            return filled
+
+        def done(filled):
+            self.info_btn.state(["!disabled"])
+            self.status.config(text=f"Filled year/genre for {filled} of {len(todo)} songs")
+            self.rescan(quiet=True)
+
+        def failed(err):
+            self.info_btn.state(["!disabled"])
+            self.status.config(text=f"Year/genre lookup failed: {err}")
+            self.rescan(quiet=True)
+        self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
+
+    def accuracy_report(self):
+        """Admin: compare every hand-edited chart with the copy the generator
+        made (feedback.py) and write feedback/latest.md + latest.json."""
+        from tkinter import messagebox
+
+        from . import feedback
+        root_dir = self.app.library()
+        folders = [e.folder for e in self.checked()]
+        if not root_dir or not folders:
+            return
+        self.report_btn.state(["disabled"])
+        self.status.config(text="Comparing edited charts with the generated ones...")
+
+        def done(result):
+            md, rep = result
+            self.report_btn.state(["!disabled"])
+            self.status.config(text=feedback.one_line(rep))
+            if messagebox.askyesno(
+                    "Accuracy report", f"{feedback.one_line(rep)}.\n\nThe report is in\n{md}"
+                    "\n\nOpen the report folder?", parent=self.root):
+                try:
+                    library.open_folder(os.path.dirname(md))
+                except Exception as err:
+                    self.status.config(text=f"Couldn't open the folder: {err}")
+
+        def failed(err):
+            self.report_btn.state(["!disabled"])
+            self.status.config(text=f"Accuracy report failed: {err}")
+        self.app.run_bg(lambda report: feedback.write_report(root_dir, folders=folders),
+                        done, failed)
+
+    def generate_checked(self):
+        """Generate charts for the ticked songs, one after another, with the
+        UltraStar Editor tab's settings."""
+        from tkinter import messagebox
+        todo = [e for e in self.checked() if e.mp3]
+        if not todo:
+            self.status.config(text="None of the ticked songs has music to generate from.")
+            return
+        if self.app.editor_running() or self.app.downloads_running():
+            messagebox.showinfo("UltraStar Maker", "A song is already being generated. "
+                                "Wait for it to finish (or stop it) first.", parent=self.root)
+            return
+        have = [e for e in todo if e.chart]
+        msg = (f"Generate new UltraStar files for {len(todo)} ticked song(s), one after "
+               "another, with the settings on the UltraStar Editor tab?")
+        if have:
+            msg += (f"\n\n{len(have)} of them already have one; it will be REPLACED (a copy "
+                    "is kept as .bak if there isn't one already).")
+        if not messagebox.askyesno("Generate UltraStar files", msg, icon="warning",
+                                   default="no", parent=self.root):
+            return
+        self.gen_queue, self.gen_total = list(todo), len(todo)
+        self.update_buttons()
+        self._generate_next()
+
+    def _generate_next(self):
+        if not self.gen_queue:
+            return
+        e = self.gen_queue.pop(0)
+        n = self.gen_total - len(self.gen_queue)
+        self.status.config(text=f"Generating {n} of {self.gen_total}: {e.name}")
+        if e.chart and not os.path.exists(e.chart + ".bak"):
+            shutil.copyfile(e.chart, e.chart + ".bak")
+        if self.app.generate(e) is False:
+            self.status.config(text=f"Couldn't start {e.name}; the rest were not generated.")
+            self.gen_queue, self.gen_total = [], 0
+            self.update_buttons()
+
+    def generation_finished(self, kind):
+        """Called by the Editor tab when a run ends ("done", "error", "stopped")."""
+        if not self.gen_total:
+            return                              # a single song, not a ticked batch
+        if kind == "stopped":
+            left = len(self.gen_queue)
+            self.gen_queue, self.gen_total = [], 0
+            self.status.config(text=f"Stopped; {left} ticked song(s) not generated.")
+            self.update_buttons()
+        elif self.gen_queue:
+            self.root.after(500, self._generate_next)
+        else:
+            done, self.gen_total = self.gen_total, 0
+            self.status.config(text=f"Finished generating {done} song(s)")
+            self.update_buttons()
+
+    def delete_checked(self):
+        from tkinter import messagebox
+        todo = self.checked()
+        if not todo:
+            return
+        names = "\n".join(e.name for e in todo[:12])
+        if len(todo) > 12:
+            names += f"\n... and {len(todo) - 12} more"
+        if not messagebox.askyesno(
+                "Delete songs", f"Send these {len(todo)} song folder(s) and all their files to "
+                f"the Recycle Bin?\n\n{names}", icon="warning", default="no",
+                parent=self.root):
+            return
+        failed = []
+        for e in todo:
+            try:
+                library.send_to_trash(e.folder)
+            except Exception as err:
+                failed.append(f"{e.name}: {err}")
+        self.table.checked -= {e.folder for e in todo if not os.path.exists(e.folder)}
+        self.status.config(text=f"Moved {len(todo) - len(failed)} song(s) to the Recycle Bin" +
+                           (f"; {len(failed)} failed" if failed else ""))
+        if failed:
+            messagebox.showerror("Delete songs", "\n".join(failed), parent=self.root)
+        self.rescan(quiet=True)
+
+    def find_missing_covers(self):
+        from tkinter import messagebox
+
+        from .sources import cover
+        todo = [e for e in self.checked() if not e.cover]
+        if not todo:
+            self.status.config(text="Every ticked song already has a cover.")
+            return
+        if not messagebox.askyesno(
+                "Find covers", f"{len(todo)} of the ticked songs have no cover.\n\nSearch the "
+                "internet and save the best match for each?", parent=self.root):
+            return
+        self.covers_btn.state(["disabled"])
+
+        def work(report):
+            found = 0
+            for i, e in enumerate(todo, 1):
+                report(f"Covers: {i}/{len(todo)} {e.name}")
+                dst = os.path.join(e.folder, e.name + ".jpg")
+                got, _how = cover.auto_cover(e.artist, e.title, dst)
+                if got:
+                    found += 1
+                    if e.chart:
+                        library.set_header_tag(e.chart, "COVER", os.path.basename(dst))
+            return found
+
+        def done(found):
+            self.covers_btn.state(["!disabled"])
+            self.status.config(text=f"Saved {found} of {len(todo)} covers")
+            self.rescan(quiet=True)
+
+        def failed(err):
+            self.covers_btn.state(["!disabled"])
+            self.status.config(text=f"Cover search failed: {err}")
+            self.rescan(quiet=True)
+        self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
+
+
+def ask_fields(root, heading, fields, note=""):
+    """Small modal dialog with labelled entries -> [values] or None."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    from . import theme
+    win = tk.Toplevel(root)
+    win.title(heading)
+    win.transient(root)
+    win.resizable(False, False)
+    theme.dark_title_bar(win, theme.mode() == "dark")
+    f = ttk.Frame(win, padding=16)
+    f.pack(fill="both", expand=True)
+    vars_, result = [], {}
+    if note:
+        ttk.Label(f, text=note, style="Sub.TLabel", wraplength=380, justify="left").grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+    for r, (label, value) in enumerate(fields, 1):
+        var = tk.StringVar(value=value)
+        vars_.append(var)
+        ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", padx=(0, 10), pady=4)
+        ent = ttk.Entry(f, textvariable=var, width=42)
+        ent.grid(row=r, column=1, pady=4)
+        if r == 1:
+            ent.focus_set()
+
+    def ok(*_):
+        result["v"] = [v.get().strip() for v in vars_]
+        win.destroy()
+    bf = ttk.Frame(f)
+    bf.grid(row=len(fields) + 1, column=0, columnspan=2, sticky="e", pady=(12, 0))
+    ttk.Button(bf, text="Save", style="Accent.TButton", command=ok).pack(side="left", padx=(0, 8))
+    ttk.Button(bf, text="Cancel", command=win.destroy).pack(side="left")
+    win.bind("<Return>", ok)
+    win.bind("<Escape>", lambda e: win.destroy())
+    win.grab_set()
+    root.wait_window(win)
+    return result.get("v")
+
+
+def ask_artist_title(root, heading, artist="", title=""):
+    """Small modal dialog -> (artist, title) or None."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    from . import theme
+    win = tk.Toplevel(root)
+    win.title(heading)
+    win.transient(root)
+    win.resizable(False, False)
+    theme.dark_title_bar(win, theme.mode() == "dark")
+    f = ttk.Frame(win, padding=16)
+    f.pack(fill="both", expand=True)
+    a, t = tk.StringVar(value=artist), tk.StringVar(value=title)
+    result = {}
+    for r, (label, var) in enumerate((("Artist", a), ("Title", t))):
+        ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", padx=(0, 10), pady=4)
+        ent = ttk.Entry(f, textvariable=var, width=42)
+        ent.grid(row=r, column=1, pady=4)
+        if r == 0:
+            ent.focus_set()
+
+    def ok(*_):
+        if a.get().strip() and t.get().strip():
+            result["v"] = (a.get().strip(), t.get().strip())
+            win.destroy()
+    bf = ttk.Frame(f)
+    bf.grid(row=2, column=0, columnspan=2, sticky="e", pady=(12, 0))
+    ttk.Button(bf, text="OK", style="Accent.TButton", command=ok).pack(side="left", padx=(0, 8))
+    ttk.Button(bf, text="Cancel", command=win.destroy).pack(side="left")
+    win.bind("<Return>", ok)
+    win.bind("<Escape>", lambda e: win.destroy())
+    win.grab_set()
+    root.wait_window(win)
+    return result.get("v")
+
+
+class CoverDialog:
+    """Search iTunes / MusicBrainz for a song's cover, show thumbnails,
+    save the chosen one as '<Artist - Title>.jpg' (+ #COVER in the chart)."""
+    THUMB = 150
+
+    def __init__(self, app, entry, on_saved):
+        import tkinter as tk
+        from tkinter import ttk
+
+        from . import theme
+        self.app, self.e, self.on_saved = app, entry, on_saved
+        self.tk = tk
+        self.win = win = tk.Toplevel(app.root)
+        win.title(f"Find cover: {entry.name}")
+        win.transient(app.root)
+        win.geometry("720x520")
+        theme.dark_title_bar(win, theme.mode() == "dark")
+        f = ttk.Frame(win, padding=14)
+        f.pack(fill="both", expand=True)
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        self.artist, self.title = tk.StringVar(value=entry.artist), tk.StringVar(value=entry.title)
+        ttk.Label(top, text="Artist").pack(side="left")
+        ttk.Entry(top, textvariable=self.artist, width=22).pack(side="left", padx=(6, 12))
+        ttk.Label(top, text="Title").pack(side="left")
+        ttk.Entry(top, textvariable=self.title, width=26).pack(side="left", padx=(6, 12))
+        self.search_btn = ttk.Button(top, text="Search", command=self.search)
+        self.search_btn.pack(side="left")
+        self.grid = ttk.Frame(f)
+        self.grid.pack(fill="both", expand=True, pady=12)
+        bottom = ttk.Frame(f)
+        bottom.pack(fill="x")
+        self.status = ttk.Label(bottom, text="", style="Status.TLabel")
+        self.status.pack(side="left")
+        ttk.Button(bottom, text="Close", command=win.destroy).pack(side="right")
+        self.save_btn = ttk.Button(bottom, text="Save Cover", style="Accent.TButton",
+                                   command=self.save, state="disabled")
+        self.save_btn.pack(side="right", padx=(0, 8))
+        self.cands, self.images, self.tiles, self.choice = [], [], [], None
+        win.bind("<Return>", lambda e: self.search())
+        self.search()
+
+    def search(self):
+        from .sources import cover
+        artist, title = self.artist.get().strip(), self.title.get().strip()
+        self.search_btn.state(["disabled"])
+        self.status.config(text="Searching iTunes and MusicBrainz...")
+        log = []
+
+        def work(report):
+            cands = cover.search_covers(artist, title, log.append)
+            thumbs = []
+            for c in cands:
+                try:
+                    thumbs.append(cover.fetch(c.thumb, timeout=10))
+                except Exception:
+                    thumbs.append(None)
+            return [(c, t) for c, t in zip(cands, thumbs) if t]
+
+        def done(found):
+            if not self.win.winfo_exists():
+                return
+            self.search_btn.state(["!disabled"])
+            self.show(found)
+            self.status.config(text=f"{len(found)} picture(s) found. Click one, then "
+                               "Save Cover." if found else
+                               "Nothing found. " + (log[0].strip() if log else
+                                                    "Try a shorter title."))
+
+        def failed(err):
+            if self.win.winfo_exists():
+                self.search_btn.state(["!disabled"])
+                self.status.config(text=f"Search failed: {err}")
+        self.app.run_bg(work, done, failed)
+
+    def show(self, found):
+        from tkinter import ttk
+        for w in self.grid.winfo_children():
+            w.destroy()
+        self.cands, self.images, self.tiles, self.choice = [], [], [], None
+        self.save_btn.state(["disabled"])
+        try:
+            import io
+
+            from PIL import Image, ImageTk
+        except ImportError:
+            Image = None
+        for i, (c, data) in enumerate(found):
+            img = None
+            if Image is not None:
+                try:
+                    im = Image.open(io.BytesIO(data)).convert("RGB")
+                    im.thumbnail((self.THUMB, self.THUMB))
+                    img = ImageTk.PhotoImage(im, master=self.win)
+                except Exception:
+                    img = None
+            self.images.append(img)
+            tile = ttk.Button(self.grid, text=f"{c.label}\n{c.source}", image=img,
+                              compound="top", command=lambda i=i: self.pick(i))
+            tile.grid(row=i // 4, column=i % 4, padx=6, pady=6, sticky="n")
+            self.tiles.append(tile)
+            self.cands.append(c)
+
+    def pick(self, i):
+        self.choice = i
+        for n, t in enumerate(self.tiles):
+            t.configure(style="Accent.TButton" if n == i else "TButton")
+        self.save_btn.state(["!disabled"])
+
+    def save(self):
+        from tkinter import messagebox
+
+        from .sources import cover
+        if self.choice is None:
+            return
+        e = self.e
+        dst = os.path.join(e.folder, e.name + ".jpg")
+        if os.path.exists(dst) and not messagebox.askyesno(
+                "Replace cover", f"Replace the existing {os.path.basename(dst)}?",
+                icon="warning", default="no", parent=self.win):
+            return
+        c = self.cands[self.choice]
+        self.status.config(text="Saving...")
+        self.save_btn.state(["disabled"])
+
+        def work(report):
+            cover.save_cover(c.url, dst)
+            if e.chart:
+                library.set_header_tag(e.chart, "COVER", os.path.basename(dst))
+            return dst
+
+        def done(_):
+            if self.win.winfo_exists():
+                self.win.destroy()
+            self.on_saved()
+
+        def failed(err):
+            if self.win.winfo_exists():
+                self.save_btn.state(["!disabled"])
+                self.status.config(text=f"Couldn't save: {err}")
+        self.app.run_bg(work, done, failed)

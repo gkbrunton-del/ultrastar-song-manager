@@ -1,0 +1,201 @@
+"""Words -> syllables -> pitched notes; quantizing to UltraStar beats."""
+import re
+
+import numpy as np
+
+from .align import fix_overlaps
+from .core import BEAT_NUM, HOP_S, PITCH_BASE, Note
+from .pitch import fold_octaves, seg_pitch, split_pitch_segments
+
+
+_pyphen_cache = {}
+
+
+def syllabify(word, lang):
+    m = re.match(r"^(\W*)(.*?)(\W*)$", word)
+    pre, core, post = m.group(1), m.group(2), m.group(3)
+    parts = [core] if core else [word]
+    try:
+        import pyphen
+        if lang not in _pyphen_cache:
+            try:
+                _pyphen_cache[lang] = pyphen.Pyphen(lang=lang if lang != "en" else "en_US")
+            except KeyError:
+                _pyphen_cache[lang] = pyphen.Pyphen(lang="en_US")
+        if core:
+            parts = _pyphen_cache[lang].inserted(core, hyphen="\x00").split("\x00")
+    except ImportError:
+        pass
+    parts[0] = pre + parts[0]
+    parts[-1] = parts[-1] + post
+    return parts
+
+
+def trim_to_voiced(w, times, voiced):
+    i0, i1 = np.searchsorted(times, w.start), np.searchsorted(times, w.end)
+    idx = np.where(voiced[i0:i1])[0]
+    if len(idx) >= 3:
+        ns, ne = times[i0 + idx[0]], times[i0 + idx[-1]] + HOP_S
+        if ne - ns >= 0.08:
+            w.start, w.end = ns, ne
+
+
+def refine_line_onsets(words, times, midi, voiced, min_gap=0.08, min_jump=1.5,
+                       min_run=0.08, max_shift=1.5, rms=None):
+    """Move the first word of each line to where it is really sung.
+
+    Whisper often starts a line's first word right where the previous word
+    ended, so it swallows the end of the previous held note (and its reverb)
+    and comes in 0.4-1.2 s early.  The real onset is the first place, inside
+    the word, where the pitch leaves the held note (by `min_jump` semitones
+    for `min_run` s) - or, if the pitch doesn't change, the end of the last
+    breath (an unvoiced gap of `min_gap` s) before that.  Returns how many
+    words moved."""
+    moved = 0
+    words = sorted(words, key=lambda w: w.start)
+    for p, w in zip(words, words[1:]):
+        if w.line == p.line:
+            continue
+        if w.start - p.end > 0.25:
+            _extend_hold(p, w, times, midi, voiced, min_gap, rms)
+        if w.start - p.end > 1.5:      # too far for the held note to leak into w
+            continue
+        lo = int(np.searchsorted(times, p.start))
+        hi = int(np.searchsorted(times, p.end))
+        tail = [midi[i] for i in range(lo, min(hi, len(times))) if voiced[i]
+                and not np.isnan(midi[i])][-int(0.3 / HOP_S):]   # last 0.3 s sung
+        i0 = int(np.searchsorted(times, w.start))
+        i1 = int(np.searchsorted(times, min(w.end - 0.1, w.start + max_shift)))
+        if i1 - i0 < 3:
+            continue
+        p0 = float(np.median(tail)) if len(tail) >= 3 else None
+        need = max(1, int(round(min_run / HOP_S)))
+        t_jump, run = None, 0
+        for i in range(i0, min(i1, len(times))):
+            far = (voiced[i] and p0 is not None and not np.isnan(midi[i])
+                   and abs(midi[i] - p0) >= min_jump)
+            run = run + 1 if far else 0
+            if run >= need:
+                t_jump = i - need + 1
+                break
+        end = t_jump if t_jump is not None else min(i1, len(times))
+        # last breath before the new pitch (or anywhere in the window)
+        onset, gap = None, 0
+        for i in range(i0, end):
+            if not voiced[i]:
+                gap += 1
+            else:
+                if gap * HOP_S >= min_gap:
+                    onset = i
+                gap = 0
+        if onset is None:
+            onset = t_jump
+        if onset is None or onset <= i0 + 1:
+            continue
+        w.start = float(times[onset])
+        moved += 1
+    return moved
+
+
+def _extend_hold(p, w, times, midi, voiced, min_gap, rms=None, max_hold=1.5,
+                 max_step=2.5, drop_db=12.0):
+    """A line's last word whose sung note carries on past Whisper's word end
+    (a held "slide-e-e"): extend it until the singer breathes.  Stops at a
+    breath, at a pitch jump (another voice coming in), or - with `rms` - where
+    the level falls `drop_db` below the word's own level (just reverb left)."""
+    i = int(np.searchsorted(times, p.end))
+    stop = int(np.searchsorted(times, min(w.start - 0.05, p.end + max_hold)))
+    floor = None
+    if rms is not None:
+        a, b = int(np.searchsorted(times, p.start)), min(i, len(rms))
+        if b > a:
+            floor = float(np.median(rms[a:b])) * 10 ** (-drop_db / 20)
+    prev = next((midi[k] for k in range(i - 1, max(i - 20, -1), -1)
+                 if voiced[k] and not np.isnan(midi[k])), None)
+    gap, last = 0, None
+    for k in range(i, min(stop, len(times))):
+        if voiced[k] and not np.isnan(midi[k]):
+            if prev is not None and abs(midi[k] - prev) > max_step:
+                break
+            if floor is not None and k < len(rms) and rms[k] < floor:
+                break
+            gap, last, prev = 0, k, midi[k]
+        else:
+            gap += 1
+            if gap * HOP_S >= min_gap:
+                break
+    if last is not None and times[last] + HOP_S - p.end >= 0.1:
+        p.end = float(times[last] + HOP_S)
+
+
+def build_notes(words, times, midi, voiced, lang, octave_shift, melisma_min=0.9,
+                rms=None):
+    notes = []
+    words = sorted(words, key=lambda w: w.start)
+    first_in_line = {}
+    for w in words:
+        first_in_line.setdefault(w.line, w)
+    for w in words:
+        trim_to_voiced(w, times, voiced)
+    refine_line_onsets(words, times, midi, voiced, rms=rms)
+    fix_overlaps(words)
+
+    for w in words:
+        syls = syllabify(w.text, lang)
+        wts = [len(s) + 2 for s in syls]
+        tot, acc = sum(wts), 0
+        for si, syl in enumerate(syls):
+            t0 = w.start + (w.end - w.start) * acc / tot
+            acc += wts[si]
+            t1 = w.start + (w.end - w.start) * acc / tot
+            lead = " " if (si == 0 and first_in_line[w.line] is not w) else ""
+            i0 = int(np.searchsorted(times, t0))
+            i1 = max(int(np.searchsorted(times, t1)), i0 + 1)
+            frames = [(times[i], midi[i]) for i in range(i0, min(i1, len(times)))
+                      if voiced[i]]
+            if t1 - t0 >= melisma_min and len(frames) > 24:
+                segs = split_pitch_segments(frames)
+                # merge neighbours that round to the same semitone
+                merged = [segs[0]]
+                for sg in segs[1:]:
+                    if round(seg_pitch(sg)) == round(seg_pitch(merged[-1])):
+                        merged[-1] = merged[-1] + sg
+                    else:
+                        merged.append(sg)
+                segs = merged
+            else:
+                segs = [frames] if frames else []
+            if not segs:
+                notes.append(Note(t0, t1, None, lead + syl, w.line))
+                continue
+            bounds = [t0]
+            for a, b in zip(segs, segs[1:]):
+                bounds.append((a[-1][0] + b[0][0]) / 2)
+            bounds.append(t1)
+            for k, seg in enumerate(segs):
+                pf = seg_pitch(seg) - PITCH_BASE + 12 * octave_shift
+                notes.append(Note(bounds[k], bounds[k + 1], int(round(pf)),
+                                  (lead + syl) if k == 0 else "~", w.line, pf=pf))
+    # fill unpitched notes
+    last = None
+    for n in notes:
+        if n.pitch is None:
+            n.pitch = last
+        else:
+            last = n.pitch
+    nxt = next((n.pitch for n in notes if n.pitch is not None), 0)
+    for n in notes:
+        if n.pitch is None:
+            n.pitch = nxt
+    fold_octaves(notes)
+    return notes
+
+
+def quantize(notes, gap_s, bpm, min_len=2):
+    bl = BEAT_NUM / bpm
+    prev_end = 0
+    for n in notes:
+        b0 = max(int(round((n.t0 - gap_s) / bl)), prev_end)
+        b1 = max(int(round((n.t1 - gap_s) / bl)), b0 + min_len)
+        n.b0, n.b1 = b0, b1
+        prev_end = b1
