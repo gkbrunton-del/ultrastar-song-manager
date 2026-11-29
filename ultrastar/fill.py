@@ -77,16 +77,76 @@ VOCABLES = {"oh", "ooh", "oo", "ah", "aah", "na", "nah", "la", "da", "doo", "do"
             "hm", "ha", "ay", "eh", "uh", "sha", "ba", "bop", "shoo"}
 
 
+def _vocable(token):
+    """'Ooooh,' -> 'ooh'; None if the token isn't a vocable."""
+    t = re.sub(r"[^a-z]", "", token.lower())
+    t = re.sub(r"(.)\1{2,}", r"\1\1", t)          # "ooooh" -> "ooh"
+    return t if t in VOCABLES else None
+
+
+def _most(counts):
+    return max(counts, key=counts.get) if counts else None
+
+
 def heard_vocable(region, asr, default="nah"):
     """The 'ooh'/'la'/'yeah' Whisper heard most in this stretch, else `default`."""
     s, e = region
     counts = {}
     for w in asr or []:
-        t = re.sub(r"[^a-z]", "", w.text.lower())
-        t = re.sub(r"(.)\1{2,}", r"\1\1", t)          # "ooooh" -> "ooh"
-        if w.end > s and w.start < e and t in VOCABLES:
+        t = _vocable(w.text)
+        if t and w.end > s and w.start < e:
             counts[t] = counts.get(t, 0) + 1
-    return max(counts, key=counts.get) if counts else default
+    return _most(counts) or default
+
+
+def lyric_vocables(text):
+    """Vocables written in the lyrics, e.g. a "Na na na na" line or "(ooh)".
+    -> (counts over the whole song, [(lrc_seconds, vocable)] for timed lines)."""
+    from .lyrics import parse_lrc
+    counts, timed = {}, []
+    timed_lines = parse_lrc(text or "")
+    lines = [(t, b) for t, b in timed_lines] or [(None, ln) for ln in (text or "").splitlines()]
+    for t, body in lines:
+        voc = [v for v in (_vocable(x) for x in re.findall(r"[A-Za-z']+", body)) if v]
+        for v in voc:
+            counts[v] = counts.get(v, 0) + 1
+        if voc and t is not None:
+            timed.append((t, max(set(voc), key=voc.count)))
+    return counts, timed
+
+
+def choose_vocable(region, asr, second=None, lyrics=None, default="nah", near=20.0):
+    """Pick the syllable for one wordless stretch, most reliable first:
+    1. what Whisper hears when it listens to just this stretch without the
+       lyrics (`second`: words from that pass) - it isn't steered away from
+       "na na na" by the lyric prompt there;
+    2. a vocable the main Whisper pass heard inside the stretch;
+    3. a vocable line in the timed lyrics near this point in the song;
+    4. the vocable the lyrics use most (e.g. a "(Na na na)" line elsewhere);
+    5. the vocable Whisper heard most anywhere in the song;
+    6. `default`.
+    Returns (vocable, where it came from)."""
+    v = heard_vocable(region, second, None) if second else None
+    if v:
+        return v, "heard"
+    v = heard_vocable(region, asr, None)
+    if v:
+        return v, "heard"
+    counts, timed = lyrics or ({}, [])
+    s, e = region
+    close = [x for t, x in timed if s - near <= t <= e + near]
+    if close:
+        return max(set(close), key=close.count), "lyrics"
+    if counts:
+        return _most(counts), "lyrics"
+    song = {}
+    for w in asr or []:
+        t = _vocable(w.text)
+        if t:
+            song[t] = song.get(t, 0) + 1
+    if song:
+        return _most(song), "song"
+    return default, "default"
 
 
 def _dips(db, a, b, min_depth=4.0, min_space=0.6, win=0.3):

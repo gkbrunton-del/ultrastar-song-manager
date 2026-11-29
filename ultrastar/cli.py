@@ -38,8 +38,9 @@ def main():
     ap.add_argument("--no-snap", action="store_true",
                     help="don't snap out-of-key notes to the detected scale")
     ap.add_argument("--fill-text", default="nah",
-                    help="word for wordless singing the lyrics leave out, used when Whisper "
-                         "didn't hear an 'ooh'/'la'/'yeah' there (default nah)")
+                    help="last-resort word for wordless singing: the syllable is normally "
+                         "taken from what Whisper hears there or the lyrics' 'na na'/'ooh' "
+                         "lines (default nah)")
     ap.add_argument("--no-fill", action="store_true",
                     help="don't fill wordless sung passages (needs vocal isolation anyway)")
     ap.add_argument("--preview", "--edit", dest="preview", metavar="FILE", nargs="?",

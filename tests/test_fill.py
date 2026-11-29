@@ -97,3 +97,52 @@ def test_held_nahs_split_at_level_dips():
     fill = filler_words([(20.0, 26.0)], voiced, act, "nah", rms=rms)
     assert len(fill) == 3
     assert abs(fill[1].start - 22.0) < 0.1 and abs(fill[2].start - 24.0) < 0.1
+
+
+def test_choose_vocable_order_of_preference():
+    from ultrastar.fill import choose_vocable, lyric_vocables
+    region = (100.0, 106.0)
+    asr = [Word("yeah", 10.0, 10.4), Word("yeah", 50.0, 50.4)]
+    second = [Word("Na,", 101.0, 101.3), Word("na", 101.5, 101.8)]
+    lyr = lyric_vocables("[01:30.00]La la la la\n[03:00.00]Ooh ooh\n")
+    assert choose_vocable(region, asr, second, lyr) == ("na", "heard")
+    # nothing heard in the stretch: the timed lyric line near it
+    assert choose_vocable(region, asr, [], lyr) == ("la", "lyrics")
+    # plain lyrics: the vocable they use most
+    plain = lyric_vocables("Some words\n(Ooh, ooh)\nOoh la\n")
+    assert choose_vocable(region, asr, [], plain) == ("ooh", "lyrics")
+    # no lyrics: what Whisper heard elsewhere in the song, then the default
+    assert choose_vocable(region, asr, [], ({}, [])) == ("yeah", "song")
+    assert choose_vocable(region, [], [], ({}, []), "doo") == ("doo", "default")
+
+
+def test_lyric_vocables_ignore_real_words():
+    from ultrastar.fill import lyric_vocables
+    counts, timed = lyric_vocables("[00:10.00]Someday you will find me\n"
+                                   "[00:20.00]Nah nah nah nah\n")
+    assert counts == {"nah": 4} and timed == [(20.0, "nah")]
+
+
+def test_transcribe_clips_returns_song_times(monkeypatch):
+    from ultrastar import transcribe as tr
+    from ultrastar.core import Options
+    calls = []
+
+    def fake(clip, opts, log, prompt=None, quiet=False):
+        calls.append((len(clip), prompt))
+        return [Word("na", 0.5, 0.8, prob=0.9)]
+    monkeypatch.setattr(tr, "transcribe", fake)
+    words = tr.transcribe_clips(np.zeros(16000 * 60), 16000, [(10.0, 12.0), (30.0, 31.0)],
+                                Options(mp3="x.mp3"), print)
+    assert [round(w.start, 2) for w in words] == [10.2, 30.2]     # 0.3 s lead-in
+    assert all(p is None for _, p in calls)                       # no lyric prompt
+
+
+def test_transcribe_clips_failure_is_not_fatal(monkeypatch):
+    from ultrastar import transcribe as tr
+    from ultrastar.core import Options
+    monkeypatch.setattr(tr, "transcribe", lambda *a, **k: 1 / 0)
+    logs = []
+    assert tr.transcribe_clips(np.zeros(16000 * 5), 16000, [(1.0, 2.0)], Options(mp3="x.mp3"),
+                               logs.append) == []
+    assert any("failed" in m for m in logs)

@@ -309,3 +309,23 @@ def test_transcribe_words_and_gpu_to_cpu_fallback(monkeypatch):
                                                               ("world", 1.5, True)]
     assert words[0].prob == pytest.approx(0.8)
     assert any("retrying on CPU" in m for m in logs)
+
+
+def test_transcribe_reuses_the_loaded_model(monkeypatch):
+    """The lyric-free second pass must not load Whisper again; a new (stub)
+    WhisperModel class is never served a model cached from another one."""
+    import numpy as np
+    from ultrastar import core, transcribe as tr
+    made = []
+
+    class Model:
+        def __init__(self, name, device, compute_type):
+            made.append(device)
+
+        def transcribe(self, y, **kw):
+            return iter([]), None
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=Model))
+    opts = core.Options(mp3="x")
+    tr.transcribe(np.zeros(10), opts, lambda m: None)
+    tr.transcribe_clips(np.zeros(16000 * 5), 16000, [(1.0, 2.0), (3.0, 4.0)], opts, lambda m: None)
+    assert made == ["auto"]

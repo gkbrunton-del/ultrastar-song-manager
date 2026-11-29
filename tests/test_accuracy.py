@@ -15,6 +15,7 @@ measures only our own code: alignment, notes, pitch, lines, quantizing.
 A metric may drop at most TOLERANCE points below its baseline."""
 import dataclasses
 import glob
+import importlib.util
 import json
 import os
 import shutil
@@ -80,6 +81,24 @@ def cached_transcribe(cache_path):
     return run
 
 
+def cached_clips(cache_path):
+    """pipeline.transcribe_clips (the second, lyric-free listen to wordless
+    passages), remembered per set of passages in a JSON file."""
+    real = pipeline.transcribe_clips
+
+    def run(vocals, sr, regions, opts, log):
+        key = ";".join(f"{a:.2f}-{b:.2f}" for a, b in regions)
+        cache = load_json(cache_path)
+        if key not in cache:
+            if importlib.util.find_spec("faster_whisper") is None:
+                return []
+            cache[key] = [dataclasses.asdict(w)
+                          for w in real(vocals, sr, regions, opts, log)]
+            save_json(cache_path, cache)
+        return [Word(**w) for w in cache[key]]
+    return run
+
+
 def place(src, dst):
     """Hard link (instant, no extra space) or copy, keeping the mtime."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -120,6 +139,8 @@ def test_accuracy_against_reference_chart(song, tmp_path, monkeypatch, update_ba
         place(pitch, own_stem + f".pitch{pipeline.PITCH_CACHE_VERSION}.npz")
     monkeypatch.setattr(pipeline, "transcribe",
                         cached_transcribe(f"{stem}.asr-{opts.model}.json"))
+    monkeypatch.setattr(pipeline, "transcribe_clips",
+                        cached_clips(f"{stem}.clips-{opts.model}.json"))
     monkeypatch.setattr(pipeline, "fetch_lyrics",
                         lambda *a, **k: pytest.fail("accuracy runs stay offline"))
     artist, title = song["name"].split(" - ", 1)

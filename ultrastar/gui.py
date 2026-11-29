@@ -127,7 +127,7 @@ def build_editor(parent, root, app):
             ("Octave shift", lambda f: ttk.Spinbox(f, from_=-3, to=3,
                                                    textvariable=octv, width=7)),
             ("BPM (blank = auto)", lambda f: ttk.Entry(f, textvariable=bpmv, width=11)),
-            ("Filler word", lambda f: ttk.Entry(f, textvariable=fillword, width=11)))):
+            ("Fallback filler", lambda f: ttk.Entry(f, textvariable=fillword, width=11)))):
         ttk.Label(set_f, text=label).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=3)
         make(set_f).grid(row=r, column=1, sticky="w", pady=3)
     opts_f = ttk.LabelFrame(mid, text=" Options ", style="Card.TLabelframe",

@@ -21,13 +21,13 @@ from .align import active_frac, align_lyrics, assign_lines
 from .audio import activity_mask, estimate_bpm, frame_rms, separate_vocals
 from .chart import mark_golden, tidy_lines, write_txt
 from .core import LANGS, SR
-from .fill import filler_words, find_wordless_singing, heard_vocable
+from .fill import choose_vocable, filler_words, find_wordless_singing, lyric_vocables
 from .gpu import DLL_DIRS
 from .lyrics import fetch_lyrics, lrc_to_lines, parse_lrc, parse_lyrics, read_lyrics
 from .metadata import clean_title, collect_tags, guess_artist_title, read_tags
 from .notes import build_notes, quantize
 from .pitch import KEY_NAMES, estimate_key, snap_to_key, track_pitch
-from .transcribe import transcribe
+from .transcribe import transcribe, transcribe_clips
 
 
 PITCH_CACHE_VERSION = 1        # bump when track_pitch changes its output
@@ -160,13 +160,21 @@ def generate(opts, log=print):
 
         lyric_lines, windows = None, None
         fetched = None
+        raw_lyrics = ""                  # as written, for "na na"/"ooh" lines
         if opts.lyrics:
+            try:
+                with open(opts.lyrics, encoding="utf-8", errors="replace") as f:
+                    raw_lyrics = f.read()
+            except OSError:
+                pass
             lyric_lines, windows = read_lyrics(opts.lyrics, opts.keep_backing)
             if windows and not opts.use_synced:
                 log("  lyrics file has timestamps - ignored (synced lyrics off)")
                 windows = None
         elif opts.fetch_lyrics:
             fetched = fetch_lyrics(opts.artist, opts.title, len(mix) / SR, log)
+            if fetched:
+                raw_lyrics = fetched.get("synced") or fetched.get("plain") or ""
             if fetched and fetched.get("synced") and opts.use_synced:
                 entries = parse_lrc(fetched["synced"])
                 lines, wins = lrc_to_lines(entries, opts.keep_backing)
@@ -197,13 +205,22 @@ def generate(opts, log=print):
             # without vocal isolation the guitar would be "sung" too
             regions = find_wordless_singing(words, voiced, act, midi)
             if regions:
-                texts = [heard_vocable(r, asr, opts.fill_text) for r in regions]
+                log(f"Listening again to {len(regions)} wordless passage(s) "
+                    "without the lyrics...")
+                second = transcribe_clips(vocals, SR, regions, opts, log)
+                lyr = lyric_vocables(raw_lyrics)
+                picks = [choose_vocable(r, asr, second, lyr, opts.fill_text)
+                         for r in regions]
+                texts = [t for t, _ in picks]
                 fill = filler_words(regions, voiced, act, opts.fill_text, texts=texts,
                                     rms=rms)
                 words = sorted(words + fill, key=lambda w: w.start)
+                how = {"heard": "heard", "lyrics": "from lyrics",
+                       "song": "heard elsewhere", "default": "fallback"}
                 log(f"Filled {len(regions)} wordless sung passage(s) with "
                     f"{len(fill)} notes: " +
-                    ", ".join(f"{a:.0f}-{b:.0f}s '{t}'" for (a, b), t in zip(regions, texts)))
+                    ", ".join(f"{a:.0f}-{b:.0f}s '{t}' ({how[src]})"
+                              for (a, b), (t, src) in zip(regions, picks)))
         notes = build_notes(words, times, midi, voiced,
                             opts.language, opts.octave_shift, rms=rms)
         if opts.snap_key:
