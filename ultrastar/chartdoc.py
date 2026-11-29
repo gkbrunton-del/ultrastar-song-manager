@@ -490,6 +490,17 @@ class ChartDoc:
         self._write_gap(gap_ms)
         return True
 
+    def line_spans(self):
+        """[(text, start_beat, end_beat)] per lyric line (chart.find_chorus)."""
+        out = []
+        for i, n in enumerate(self.notes):
+            if not out or self.break_beat(i) is not None:
+                out.append(["", n["beat"], n["beat"] + n["length"]])
+            if n["text"].strip() not in ("~", "-"):
+                out[-1][0] += n["text"]
+            out[-1][2] = max(out[-1][2], n["beat"] + n["length"])
+        return [tuple(x) for x in out]
+
     # ---- writing ------------------------------------------------------
     def lines_out(self):
         out = list(self.header)

@@ -102,3 +102,38 @@ def test_settings_round_trip(tmp_path, monkeypatch):
     settings.put("library", "C:/songs")
     theme.save_mode("light")
     assert settings.get("library") == "C:/songs" and theme.load_mode() == "light"
+
+
+def test_add_preview_medley_writes_missing_tags_only(tmp_path):
+    notes = []
+    for rep in range(3):                     # verse, chorus (2 lines) x3
+        base = rep * 400
+        notes += [f": {base} 40 5 verse{rep}", f"- {base + 45}",
+                  f": {base + 50} 80 7 Chorus", ": %d 40 7  line" % (base + 130),
+                  f"- {base + 175}", f": {base + 180} 120 9 Second", f"- {base + 390}"]
+    chart = ["#TITLE:T", "#ARTIST:A", "#MP3:a.mp3", "#BPM:300", "#GAP:1000"] + notes[:-1] + ["E"]
+    d = make_song(tmp_path, "A - T", files=("mp3",), chart=chart)
+    p = str(d / "A - T.txt")
+    got = library.add_preview_medley(p)
+    assert got["MEDLEYSTARTBEAT"] == "50" and got["MEDLEYENDBEAT"] == "300"
+    text = open(p, encoding="utf-8").read()
+    assert "#PREVIEWSTART:" in text and ": 0 40 5 verse0" in text
+    assert library.add_preview_medley(p) == {}          # already there: kept
+
+
+def test_scan_reads_the_confidence_the_generator_left(tmp_path):
+    import json
+
+    from ultrastar import feedback
+    d = make_song(tmp_path, "Oasis - Wonderwall")
+    chart = str(d / "Oasis - Wonderwall.txt")
+    assert library.read_song(str(d)).confidence is None        # not generated here
+    _, meta_p = feedback.snapshot_paths(chart)
+    os.makedirs(os.path.dirname(meta_p))
+    c = {"score": 61, "level": "low", "reasons": ["pitch heard on only 70% of the notes"]}
+    with open(meta_p, "w", encoding="utf-8") as f:
+        json.dump({"info": {"confidence": c}}, f)
+    os.utime(chart, (1, 1))                     # older than the snapshot: not edited
+    e = library.read_song(str(d))
+    assert e.confidence == 61 and "70% of the notes" in e.confidence_note
+    assert "edited since" not in e.confidence_note

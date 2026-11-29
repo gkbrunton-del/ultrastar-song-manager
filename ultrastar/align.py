@@ -197,7 +197,8 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
     are spread over the *singing* between anchors.  With `windows` (from
     time-synced lyrics) every line is also confined to its own time window.
     `stats` (a dict) gets "outside": anchors dropped for falling outside their
-    line's window."""
+    line's window, "anchored"/"words": lyric words pinned to a Whisper word /
+    all lyric words, and with windows "first_matched"/"timed_lines"."""
     toks = [(li, t) for li, ln in enumerate(lyric_lines) for t in ln]
     n = len(toks)
     first_idx = {}
@@ -237,6 +238,8 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
         # 1. the LRC clock may be offset from this recording: measure it
         off, nfirst = estimate_lrc_offset(toks, firm, win)
         win = [(s + off, e + off) for s, e in win]
+        if stats is not None:
+            stats["first_matched"], stats["timed_lines"] = nfirst, len(first_idx)
         if log:
             log(f"  synced lyrics: {nfirst} line starts matched Whisper, "
                 f"clock offset {off:+.2f}s")
@@ -253,6 +256,8 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
         if stats is not None:
             stats["outside"] = dropped
 
+    if stats is not None:
+        stats["anchored"], stats["words"] = sum(f is not None for f in firm), n
     prev_end, k = 0.0, 0
     while k < n:
         if times[k] is not None:

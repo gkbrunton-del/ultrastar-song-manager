@@ -2,6 +2,7 @@
 #ARTIST:Test Artist
 #LANGUAGE:English
 #MP3:Test Artist - Synthetic Song.mp3
+#PREVIEWSTART:9.480
 #BPM:300.00
 #GAP:1980
 : 0 4 9 Hel

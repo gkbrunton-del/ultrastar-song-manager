@@ -28,9 +28,11 @@ FIELDS = {
     "music": (lambda r: r["mp3"], "yes / no (a damaged mp3 counts as no)"),
     "ultrastar": (lambda r: r["chart"], "yes / no: has an UltraStar file"),
     "issue": (lambda r: r["entry"].issue, "known problem, e.g. issue=damaged; issue!= any"),
+    "confidence": (lambda r: "" if r["conf"] is None else str(r["conf"]),
+                   "0-100, how far to trust a generated chart (confidence<65 = check it)"),
 }
 FILTER_HELP = help_text([(k, v[1]) for k, v in FIELDS.items()]) + \
-    "\n\nExamples:  year=  genre=rock|pop  video=no  year=1980-1989 -live"
+    "\n\nExamples:  year=  genre=rock|pop  video=no  year=1980-1989 -live  conf<65"
 
 
 def needs_repair(e):
@@ -48,13 +50,19 @@ COLUMNS = [Column("sel", "", 36, kind="select"),
            Column("cover", "Cover", 66, kind="check"),
            Column("video", "Video", 66, kind="check"),
            Column("mp3", "Music", 66, kind="check"),
-           Column("chart", "UltraStar", 84, kind="check")]
+           Column("chart", "UltraStar", 84, kind="check"),
+           Column("conf", "Confidence", 92, kind="score")]
+HEAD_TIPS = {"conf": "How far to trust a generated chart, 0-100: about the agreement with "
+                     "a hand-made chart to expect.\nGreen 80+ likely fine, gold 65-79, red under "
+                     "65: check it in the Chart Editor.\nBlank: not made by this generator. "
+                     "Hover a number for the reasons."}
 
 
 def to_row(e):
     return {"id": e.folder, "artist": e.artist, "title": e.title, "year": e.year,
             "genre": e.genre, "cover": bool(e.cover), "video": bool(e.video),
-            "mp3": bool(e.mp3) and not e.issue, "chart": bool(e.chart), "entry": e}
+            "mp3": bool(e.mp3) and not e.issue, "chart": bool(e.chart),
+            "conf": e.confidence, "entry": e}
 
 
 def _hay(row):
@@ -132,6 +140,9 @@ class InventoryTab:
         self.table.on_menu = self.popup
         self.table.on_activate = lambda row: row and self.load()
         self.table.sort("artist", desc=False)
+        self.table.head_tips = HEAD_TIPS
+        self.table.cell_tip = lambda row, key: (row["entry"].confidence_note
+                                                if key == "conf" else "")
 
         # ---- the selected songs: click a row, Ctrl/Shift+click or tick boxes
         # for more.  "1" actions need exactly one song; "n" ones work on all.

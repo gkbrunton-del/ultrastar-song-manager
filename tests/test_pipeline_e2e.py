@@ -328,3 +328,28 @@ def test_synced_misfit_threshold():
     assert pipeline.synced_misfit(68, 239)          # White Wedding, 28%
     assert not pipeline.synced_misfit(30, 376)      # Linkin Park, 8%
     assert not pipeline.synced_misfit(0, 0)
+
+
+def test_confidence_score_is_logged_and_kept_in_the_snapshot(song):
+    import json
+    txt, logs = run(song)
+    line = next(m for m in logs if m.startswith("Confidence: "))
+    meta = json.load(open(os.path.join(os.path.dirname(txt), ".autogen",
+                                       f"{NAME}.autogen.json"), encoding="utf-8"))
+    c = meta["info"]["confidence"]
+    assert 0 <= c["score"] <= 100 and line.startswith(f"Confidence: {c['score']} ")
+    assert c["features"]["heard"] > 0.9          # every lyric word but one was heard
+    # no vocal isolation in this test: that is named as a reason
+    assert any("vocal isolation" in r for r in c["reasons"])
+
+
+def test_rerun_backs_up_the_old_chart_and_keeps_a_previewstart(song):
+    from ultrastar import backups
+    txt, _ = run(song)
+    body = open(txt, encoding="utf-8").read().replace("#PREVIEWSTART:9.480",
+                                                       "#PREVIEWSTART:3.000")
+    open(txt, "w", encoding="utf-8").write(body)
+    _, logs = run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))
+    assert "#PREVIEWSTART:3.000" in open(txt, encoding="utf-8").read()
+    [b] = backups.list_backups(txt)
+    assert b["reason"] == "before Generate" and any("backed up" in m for m in logs)

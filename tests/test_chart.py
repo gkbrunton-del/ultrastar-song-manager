@@ -235,3 +235,39 @@ def test_golden_notes_skip_freestyle():
     ch.mark_golden(notes, target=0.3)
     assert not any(n.kind == "*" for n in notes if n.adlib)
     assert all(n.kind == "F" for n in notes if n.adlib)
+
+
+# ---- chorus -> #PREVIEWSTART / #MEDLEY tags -------------------------------
+def _lines(texts, beats=100, gap=8):
+    out, b = [], 0
+    for t in texts:
+        out.append((t, b, b + beats))
+        b += beats + gap
+    return out
+
+
+def test_find_chorus_picks_the_block_sung_most_often():
+    v = ["verse one a", "verse one b"]
+    c = ["this is the chorus", "sing it loud"]
+    lines = _lines(v + c + ["verse two a", "verse two b"] + c + ["bridge"] + c)
+    i, k, seen = ch.find_chorus(lines, beat_s=15 / 300)
+    assert (i, k, seen) == (2, 2, 3)
+
+
+def test_find_chorus_none_without_repeats_and_preview_falls_back():
+    lines = _lines([f"line {n}" for n in range(12)])
+    assert ch.find_chorus(lines, 15 / 300) is None
+    tags = ch.preview_medley(lines, 300, 1000)
+    assert "MEDLEYSTARTBEAT" not in tags
+    first_quarter = next(b for _, b, _ in lines if b >= lines[-1][2] / 4)
+    assert float(tags["PREVIEWSTART"]) == round(1.0 + first_quarter * 0.05 - 0.5, 3)
+
+
+def test_preview_medley_tags_for_the_first_chorus():
+    c = ["Hook line here!", "and again, here"]
+    lines = _lines(["a b c", "d e f"] + c + ["g h", "i j"] + c)
+    tags = ch.preview_medley(lines, 300, 2000)
+    assert tags["MEDLEYSTARTBEAT"] == str(lines[2][1])
+    assert tags["MEDLEYENDBEAT"] == str(lines[3][2])
+    assert float(tags["PREVIEWSTART"]) == round(2.0 + lines[2][1] * 0.05 - 0.5, 3)
+    assert ch.preview_medley([], 300, 0) == {}

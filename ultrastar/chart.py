@@ -172,9 +172,73 @@ def tidy_lines(notes, max_words=8, min_words=3):
     return len(out_lines)
 
 
+def find_chorus(lines, beat_s, min_s=8.0, max_s=60.0, max_lines=10):
+    """The chorus: the block of consecutive lyric lines that comes back most
+    often (and longest).  lines: [(text, start_beat, end_beat)] in order.
+    -> (first line, line count, times it is sung) of its first occurrence,
+    or None when no block of 2+ lines repeats."""
+    texts = [re.sub(r"[^a-z0-9 ]", "", (t or "").lower()).split() for t, _, _ in lines]
+    texts = [" ".join(t) for t in texts]
+    n = len(lines)
+    best = None
+    for i in range(n):
+        for k in range(2, max_lines + 1):
+            if i + k > n:
+                break
+            block = texts[i:i + k]
+            if not all(block):
+                break
+            dur = (lines[i + k - 1][2] - lines[i][1]) * beat_s
+            if dur > max_s:
+                break
+            if dur < min_s:
+                continue
+            seen, j = 1, i + k
+            while j + k <= n:
+                if texts[j:j + k] == block:
+                    seen += 1
+                    j += k
+                else:
+                    j += 1
+            if seen < 2:
+                continue
+            sc = (seen * min(dur, 20.0), seen, k, -i)
+            if best is None or sc > best[0]:
+                best = (sc, i, k, seen)
+    return None if best is None else best[1:]
+
+
+def preview_medley(lines, bpm, gap_ms):
+    """#PREVIEWSTART (seconds) and #MEDLEYSTARTBEAT/#MEDLEYENDBEAT for a chart:
+    the first chorus (find_chorus), else a preview from the first line a
+    quarter into the song and no medley.  lines: [(text, start_beat, end_beat)].
+    -> dict of header tags (values as text), {} for an empty chart."""
+    if not lines:
+        return {}
+    beat_s = BEAT_NUM / bpm
+    tags = {}
+    ch = find_chorus(lines, beat_s)
+    if ch:
+        i, k, _seen = ch
+        b0, b1 = lines[i][1], lines[i + k - 1][2]
+        tags["MEDLEYSTARTBEAT"], tags["MEDLEYENDBEAT"] = str(b0), str(b1)
+    else:
+        end = lines[-1][2]
+        b0 = next((b for _, b, _ in lines if b >= end / 4), lines[0][1])
+    start = max(0.0, gap_ms / 1000.0 + b0 * beat_s - 0.5)    # a moment's lead-in
+    tags["PREVIEWSTART"] = f"{start:.3f}"
+    return tags
+
+
+def note_lines(notes):
+    """Pipeline notes (beats set) -> [(text, start_beat, end_beat)] per line."""
+    return [("".join(n.text for n in ln if n.text.strip() not in ("~", "-")),
+             ln[0].b0, ln[-1].b1) for ln in group_lines(notes)]
+
+
 HEADER_ORDER = ("TITLE", "ARTIST", "LANGUAGE", "EDITION", "GENRE", "YEAR", "CREATOR",
                 "MP3", "COVER", "BACKGROUND", "VIDEO", "VIDEOGAP", "START", "END",
-                "PREVIEWSTART", "BPM", "GAP")
+                "PREVIEWSTART", "MEDLEYSTARTBEAT", "MEDLEYENDBEAT", "BPM", "GAP")
 
 
 def write_txt(path, opts, notes, bpm, gap_ms, mp3_name, meta):
