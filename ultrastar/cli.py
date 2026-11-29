@@ -11,7 +11,7 @@ from .preview import show_preview
 def main():
     if len(sys.argv) == 1:
         return run_gui()
-    ap = argparse.ArgumentParser(description="Generate UltraStar txt from an MP3")
+    ap = argparse.ArgumentParser(description="UltraStar Song Manager: generate UltraStar txt from an MP3")
     ap.add_argument("mp3", nargs="?")
     ap.add_argument("--lyrics", default="", help="plain text or .lrc (time-synced) lyrics")
     ap.add_argument("--out", default=DEFAULT_OUT,

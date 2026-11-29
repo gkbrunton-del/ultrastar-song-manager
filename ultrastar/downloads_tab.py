@@ -304,7 +304,7 @@ class DownloadsTab:
         if self.running_now():
             return
         if self.app.editor_running():
-            messagebox.showinfo("UltraStar Maker", "A song is being generated on the "
+            messagebox.showinfo("UltraStar Song Manager", "A song is being generated on the "
                                 "UltraStar Generator tab. Start the downloads when it has "
                                 "finished.", parent=self.root)
             return

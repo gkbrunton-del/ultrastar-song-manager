@@ -1,5 +1,7 @@
 # UltraStar Maker: handoff to Claude Code
 
+(The app is now called UltraStar Song Manager; this document predates the rename.)
+
 Read this first. It records what exists, what was learned, what is verified, and what is left.
 
 ## 1. Goal

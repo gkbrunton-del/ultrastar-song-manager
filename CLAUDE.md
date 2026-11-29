@@ -1,8 +1,9 @@
-# UltraStar Maker
+# UltraStar Song Manager
 
-Turns a song MP3 into an UltraStar karaoke chart (`.txt` + audio, cover, video) with
-syllable timing and pitch. Windows 10, Python 3.11 venv, GTX 1060 (see HANDOFF.md for
-the GPU/CUDA setup and the project history).
+Manages an UltraStar karaoke library; its core turns a song MP3 into an UltraStar
+karaoke chart (`.txt` + audio, cover, video) with syllable timing and pitch. Windows 10,
+Python 3.11 venv, GTX 1060 (see HANDOFF.md for the GPU/CUDA setup and the project
+history).
 
 ## Run
 

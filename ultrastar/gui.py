@@ -373,7 +373,7 @@ def run_gui():
     from .downloads_tab import DownloadsTab
     from .inventory_tab import InventoryTab
     root = tk.Tk()
-    root.title("UltraStar Maker")
+    root.title("UltraStar Song Manager")
     # wide enough for every Inventory button row, but never bigger than the screen
     w = min(1240, root.winfo_screenwidth() - 40)
     h = min(860, root.winfo_screenheight() - 80)
@@ -420,8 +420,8 @@ def run_gui():
     # ---- header: title, library folder, theme
     head = ttk.Frame(outer)
     head.pack(fill="x")
-    ttk.Label(head, text="UltraStar Maker", style="Title.TLabel").pack(side="left")
-    ttk.Label(head, text="   song in, UltraStar file out",
+    ttk.Label(head, text="UltraStar Song Manager", style="Title.TLabel").pack(side="left")
+    ttk.Label(head, text="   your karaoke library, from video to UltraStar file",
               style="Sub.TLabel").pack(side="left", pady=(6, 0))
     libbar = ttk.Frame(outer)
     libbar.pack(fill="x", pady=(10, 0))

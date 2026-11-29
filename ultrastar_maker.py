@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-UltraStar Maker - generate UltraStar karaoke .txt files from an MP3.
+UltraStar Song Manager - generate UltraStar karaoke .txt files from an MP3.
 
 The code lives in the `ultrastar/` package (module map: CLAUDE.md).  This
 launcher keeps the old commands working:

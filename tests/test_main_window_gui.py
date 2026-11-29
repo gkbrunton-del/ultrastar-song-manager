@@ -92,7 +92,7 @@ def test_main_window_opens_scans_library_switches_theme_and_closes(
     def check(root, made):
         inv = made["InventoryTab"]
         assert pump(root, lambda: len(inv.all_rows) == 2), "inventory scan didn't finish"
-        assert root.title() == "UltraStar Maker" and root.state() == "normal"
+        assert root.title() == "UltraStar Song Manager" and root.state() == "normal"
         nb = next(w for w in widgets(root) if w.winfo_class() == "TNotebook")
         seen["tabs"] = [nb.tab(t, "text").strip() for t in nb.tabs()]
         app = made["app"]

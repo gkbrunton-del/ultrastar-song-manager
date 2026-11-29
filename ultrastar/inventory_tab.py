@@ -277,7 +277,7 @@ class InventoryTab:
         if not e or not e.mp3:
             return
         if self.app.editor_running() or self.app.downloads_running():
-            messagebox.showinfo("UltraStar Maker", "A song is already being generated. "
+            messagebox.showinfo("UltraStar Song Manager", "A song is already being generated. "
                                 "Wait for it to finish (or stop it) first.", parent=self.root)
             return
         msg = f"Generate a new UltraStar file for\n\n{e.name}\n\nwith the settings on the " \
@@ -457,7 +457,7 @@ class InventoryTab:
             self.status.config(text="None of the ticked songs has music to generate from.")
             return
         if self.app.editor_running() or self.app.downloads_running():
-            messagebox.showinfo("UltraStar Maker", "A song is already being generated. "
+            messagebox.showinfo("UltraStar Song Manager", "A song is already being generated. "
                                 "Wait for it to finish (or stop it) first.", parent=self.root)
             return
         have = [e for e in todo if e.chart]
