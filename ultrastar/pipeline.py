@@ -211,6 +211,12 @@ def generate(opts, log=print):
             words = [w for w in asr if active_frac(act, w.start, w.end) >= 0.25]
             log(f"  dropped {len(asr) - len(words)} words heard where nobody is singing")
             assign_lines(words)
+        if opts.force_align and isolated and lyric_lines:
+            # Whisper's word times are rough (early line starts, unheard
+            # lines); line the lyric letters up with the isolated vocal
+            from .force_align import realign
+            realign(words, vocals, opts.language, log)
+            words.sort(key=lambda w: w.start)
         fill_regions = []
         if opts.fill_text and isolated and act is not None:
             # without vocal isolation the guitar would be "sung" too

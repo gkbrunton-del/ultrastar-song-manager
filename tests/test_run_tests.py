@@ -27,6 +27,7 @@ def test_sources_module_finds_its_tests():
 def test_chart_making_code_runs_quick_suite_and_accuracy():
     assert picked_for(["ultrastar/notes.py"]) == ALL
     assert picked_for(["ultrastar/core.py"]) == ALL
+    assert picked_for(["ultrastar/force_align.py"]) == ALL
 
 
 def test_chart_code_or_accuracy_baseline_always_runs_accuracy():

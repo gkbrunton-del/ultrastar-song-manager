@@ -194,3 +194,11 @@ def test_punctuation_only_whisper_words_are_not_kept():
            Word("b", 3.0, 3.3, prob=0.9)]
     words = align.align_lyrics([["a", "b"]], asr, None, 10.0)
     assert [w.text for w in words] == ["a", "b"]
+
+
+def test_cli_no_force_align(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "generate", lambda o, log=print: seen.append(o) or "x.txt")
+    run_main(monkeypatch, "song.mp3", "--no-force-align")
+    run_main(monkeypatch, "song.mp3")
+    assert [o.force_align for o in seen] == [False, True]

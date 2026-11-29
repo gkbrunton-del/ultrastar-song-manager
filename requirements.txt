@@ -12,6 +12,10 @@ pillow
 sv-ttk>=2.6        # modern Windows 11-style theme for the GUI (optional; falls back to 'clam')
 # optional, much better results (isolates the vocal before pitch/word detection):
 demucs
+# optional, better line-start timing (forced alignment, needs demucs): install the
+# torchaudio build that matches your torch, e.g. for torch 2.7.1 + CUDA 12.6:
+#   pip install torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu126
+# torchaudio
 # Song Downloads tab: YouTube downloads (keep it current: pip install -U yt-dlp)
 yt-dlp
 # ffmpeg: the system one is used (winget install Gyan.FFmpeg); optional fallback:

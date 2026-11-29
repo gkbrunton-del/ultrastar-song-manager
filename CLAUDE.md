@@ -58,6 +58,7 @@ Read only the module you are changing; each file is small and self-contained.
 | `lyrics.py` | Plain/LRC parsing, backing vocals, LRCLIB lookup | `parse_lyrics`, `parse_lrc`, `lrc_to_lines`, `read_lyrics`, `fetch_lyrics` |
 | `align.py` | Lyric words <-> Whisper words <-> singing (all the timing logic) | `align_tokens` (global alignment), `align_lyrics`, `drop_isolated_anchors`, `estimate_lrc_offset`, `spread` |
 | `notes.py` | Words -> syllables -> pitched notes; beat quantizing | `syllabify`, `build_notes`, `quantize` |
+| `force_align.py` | WhisperX-style forced alignment: torchaudio wav2vec2 (WAV2VEC2_ASR_BASE_960H, English only) lines each lyric line up with the isolated vocal and moves a line start later when Whisper started it early (score >= 0.5, move >= 0.5 s; whole-word re-timing tested worse). Skipped without torchaudio, Demucs or for other languages; `--no-force-align` turns it off; tests never load the model (conftest) | `realign`, `align_line`, `available`, `load_model` |
 | `chart.py` | Chart lines, golden notes, writing and reading `.txt` | `tidy_lines`, `mark_golden`, `write_txt`, `load_ultrastar`, `read_header` |
 | `metadata.py` | Audio tags, artist/title guessing, header tags, cover/video files | `read_tags`, `guess_artist_title`, `clean_title`, `collect_tags` |
 | `pipeline.py` | The whole MP3 -> chart run, step by step; keeps Demucs vocals in `<out>/.cache` so re-runs skip separation | `generate(opts, log)`, `vocals_cache_path` |

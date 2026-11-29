@@ -61,6 +61,8 @@ class Options:
     include_extras: bool = True  # keep sung words missing from the lyrics (ad-libs)
     use_synced: bool = True      # use time-synced (LRC) lyrics when available
     snap_key: bool = True        # snap notes to the detected musical key
+    force_align: bool = True     # re-time lyric words with wav2vec2 forced
+                                 # alignment (needs torchaudio + vocal isolation)
     fill_text: str = "nah"       # wordless singing: used when Whisper heard no
                                  # "ooh"/"la"/"yeah" there ("" = don't fill)
     extra: dict = field(default_factory=dict)

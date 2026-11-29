@@ -1,0 +1,69 @@
+"""force_align.py: wav2vec2 forced alignment of line starts (no model
+download: emissions are faked; skipped without torch/torchaudio)."""
+import numpy as np
+import pytest
+
+from ultrastar import force_align as fa
+from ultrastar.core import SR, Word
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("torchaudio")
+
+
+def test_tokens_keep_letters_and_apostrophes():
+    L = fa.LABELS
+    assert [L[i] for i in fa.tokens("Don't,")] == ["D", "O", "N", "'", "T"]
+    assert fa.tokens("...") == []
+
+
+def fake_emissions(plan, n_frames):
+    """log-probs where frame ranges [(f0, f1, letter)] are that letter and
+    every other frame is blank."""
+    em = np.full((n_frames, len(fa.LABELS)), -20.0, dtype=np.float32)
+    em[:, 0] = 0.0
+    for f0, f1, ch in plan:
+        em[f0:f1, 0] = -20.0
+        em[f0:f1, fa.LABELS.index(ch)] = 0.0
+    return torch.from_numpy(em)
+
+
+def test_align_line_places_words_where_their_letters_are(monkeypatch):
+    # "hi yo" in a 2 s window starting at 10 s: H I at frames 50-54, Y O at 80-84
+    plan = [(50, 52, "H"), (52, 54, "I"), (70, 71, "|"), (80, 82, "Y"), (82, 84, "O")]
+    monkeypatch.setattr(fa, "emissions", lambda m, d, a, s, e: (fake_emissions(plan, 100), s))
+    got = fa.align_line(None, "cpu", None, ["hi", "yo"], 10.0, 12.0)
+    (s1, e1, p1), (s2, e2, p2) = got
+    assert abs(s1 - (10 + 50 * fa.FRAME_S)) < 0.03 and abs(e1 - (10 + 54 * fa.FRAME_S)) < 0.03
+    assert abs(s2 - (10 + 80 * fa.FRAME_S)) < 0.03 and p1 > 0.9 and p2 > 0.9
+
+
+def test_realign_moves_only_confident_late_line_starts(monkeypatch):
+    monkeypatch.setattr(fa, "available", lambda lang="en": True)
+    monkeypatch.setattr(fa, "load_model", lambda device=None: (None, "cpu"))
+    answers = {"And": (3.0, 3.4, 0.9),      # 1 s later, confident: moved
+               "Some": (5.1, 5.5, 0.9),     # only 0.1 s later: left alone
+               "Low": (9.5, 9.9, 0.2),      # not confident: left alone
+               "Up": (11.0, 11.4, 0.9)}     # earlier than Whisper: left alone
+
+    def fake_line(model, device, audio, words, s, e):
+        return [answers.get(words[0])] + [None] * (len(words) - 1)
+    monkeypatch.setattr(fa, "align_line", fake_line)
+    words = [Word("And", 2.0, 3.6, line=0), Word("then", 3.6, 4.0, line=0),
+             Word("Some", 5.0, 5.5, line=1), Word("Low", 9.0, 9.9, line=2),
+             Word("Up", 11.5, 12.0, line=3), Word("yeah", 12.5, 13, line=3.5, extra=True)]
+    vocals = np.zeros(SR * 14, dtype=np.float32)
+    assert fa.realign(words, vocals) == 1
+    assert (words[0].start, words[0].end) == (3.0, 3.6)
+    assert [w.start for w in words[2:]] == [5.0, 9.0, 11.5, 12.5]
+
+
+def test_realign_does_nothing_for_other_languages_or_without_the_model(monkeypatch):
+    words = [Word("Hola", 1.0, 2.0, line=0)]
+    assert fa.realign(words, np.zeros(SR * 3), lang="es") == 0
+
+    def boom(device=None):
+        raise OSError("no model here")
+    monkeypatch.setattr(fa, "load_model", boom)
+    logs = []
+    assert fa.realign(words, np.zeros(SR * 3), log=logs.append) == 0
+    assert "skipped" in logs[0] and words[0].start == 1.0

@@ -61,3 +61,14 @@ def pytest_runtest_makereport(item, call):
             rep.longrepr = (str(path), (line or 0) + 1,
                             f"Skipped: module '{name}' is not installed here "
                             f"(pip install -r requirements.txt)")
+
+
+@pytest.fixture(autouse=True)
+def _no_alignment_model(monkeypatch):
+    """Tests stay offline: the wav2vec2 forced-alignment model is never loaded
+    (or downloaded). test_force_align.py replaces it with fakes."""
+    from ultrastar import force_align
+
+    def no_model(device=None):
+        raise OSError("alignment model not loaded in tests")
+    monkeypatch.setattr(force_align, "load_model", no_model)
