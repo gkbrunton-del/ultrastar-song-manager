@@ -1,11 +1,11 @@
 {
  "Oasis - Champagne Supernova": {
-  "pitch_exact": 44.8,
-  "pitch_within1": 76.5,
-  "start_median": 0.03,
-  "within_015": 61.9,
-  "within_03": 80.5,
-  "word_recall": 97.7
+  "pitch_exact": 44.9,
+  "pitch_within1": 78.9,
+  "start_median": 0.006,
+  "within_015": 63.1,
+  "within_03": 82.1,
+  "word_recall": 95.5
  },
  "Oasis - Cigarettes & Alcohol": {
   "pitch_exact": 33.5,
