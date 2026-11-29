@@ -103,6 +103,9 @@ _ARTIST_SPLIT = re.compile(r"\s*(?:&|,|;|\bfeat\.?|\bft\.?|\bfeaturing\b|\bx\b|"
                            r"\band\b|\bwith\b|\bvs\.?)\s*", re.I)
 
 
+_THE = re.compile(r"^the\s+", re.I)
+
+
 def artist_variants(artist):
     """Names to try on LRCLIB, as given first.  Download titles name every
     act ("The Fugees & Lauryn Hill") but LRCLIB files the song under one
@@ -178,18 +181,23 @@ def fetch_lyrics(artist, title, duration, log, get=None, max_others=8, near=10):
                     log(f"  (found under the artist name '{a}')")
                 break
         if cands:
-            # one free-text search for other versions of the same song (an
+            # free-text searches for other versions of the same song (an
             # entry titled "Fugees - Killing Me Softly With His Song" had the
             # full lyrics; the ones filed under the plain title were an edit)
-            try:
-                res = get(base + "search?" + urllib.parse.urlencode(
-                    {"q": f"{title} {found_as}"}))
-                ids = {c.get("id") for c in cands}
-                cands += [c for c in usable(res or []) if c.get("id") not in ids
-                          and _artist_matches(c.get("artistName"), variants)
-                          and abs((c.get("duration") or 0) - duration) <= near]
-            except Exception:
-                pass
+            ids = {c.get("id") for c in cands}
+            names = [found_as] + [v for v in variants if v != found_as]
+            bare = [_THE.sub("", n) for n in names[:3]]
+            for q in dict.fromkeys(f"{title} {n}" for n in bare):
+                try:
+                    res = get(base + "search?" + urllib.parse.urlencode({"q": q}))
+                except Exception as e:
+                    log(f"  (search '{q}' failed: {e})")
+                    continue
+                for c in usable(res or []):
+                    if (c.get("id") not in ids and _artist_matches(c.get("artistName"), variants)
+                            and abs((c.get("duration") or 0) - duration) <= near):
+                        ids.add(c.get("id"))
+                        cands.append(c)
         if not cands:
             res = get(base + "search?" + urllib.parse.urlencode({"q": title}))
             cands = [c for c in usable(res or [])
@@ -217,6 +225,8 @@ def fetch_lyrics(artist, title, duration, log, get=None, max_others=8, near=10):
                 others.append({"plain": c.get("plainLyrics"), "synced": c.get("syncedLyrics"),
                                "name": f"{c.get('artistName')} - {c.get('trackName')}",
                                "duration": c.get("duration")})
+        if others:
+            log(f"  {len(others)} other version(s) of about the same length to compare")
         return {"plain": best.get("plainLyrics"), "synced": best.get("syncedLyrics"),
                 "name": f"{best.get('artistName')} - {best.get('trackName')}",
                 "duration": best.get("duration"), "others": others}
