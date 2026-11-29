@@ -29,9 +29,19 @@ def test_chart_making_code_runs_quick_suite_and_accuracy():
     assert picked_for(["ultrastar/core.py"]) == ALL
 
 
+def test_chart_code_or_accuracy_baseline_always_runs_accuracy():
+    assert picked_for(["ultrastar/fill.py", "tests/baselines/accuracy.json"]) == ALL
+    assert picked_for(["tests/baselines/accuracy.json"]) == ALL
+    assert picked_for(["ultrastar/notes.py", "tests/conftest.py"]) == ALL
+    assert picked_for(["tests/test_accuracy.py"]) == ALL
+    args, why = run_tests.plan(["ultrastar/fill.py", "tests/baselines/accuracy.json"])
+    assert "fill" in why and "accuracy.json" in why
+
+
 def test_test_setup_and_requirements_run_the_quick_suite():
     assert picked_for(["tests/conftest.py"]) == []
     assert picked_for(["requirements.txt"]) == []
+    assert picked_for(["tests/baselines/pipeline_synthetic.txt"]) == []
 
 
 def test_a_changed_test_file_runs_itself():

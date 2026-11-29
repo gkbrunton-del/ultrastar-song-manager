@@ -39,6 +39,7 @@ exit $status
 # so the commit also runs the real-song accuracy check.
 CHART_MODULES = {"align", "audio", "chart", "core", "fill", "lyrics", "metadata", "notes",
                  "pipeline", "pitch", "transcribe", "gpu"}
+ACCURACY_FILES = ("tests/baselines/accuracy.json", "tests/test_accuracy.py")
 # Test setup / dependencies: anything could break, run the whole quick suite.
 EVERYTHING = re.compile(r"(^|/)(conftest\.py|pytest\.ini|requirements[^/]*\.txt|run_tests\.py"
                         r"|ultrastar/__init__\.py|tests/baselines/.*)$")
@@ -73,16 +74,19 @@ def plan(files):
     code = [f for f in files if f.endswith(".py") or EVERYTHING.search(f)]
     if not code:
         return None, "no code or test changes"
-    if any(EVERYTHING.search(f) for f in files):
-        return [], "test setup or dependencies changed: quick suite"
     mods = {os.path.splitext(f.split("/")[-1])[0] for f in code
             if f.startswith("ultrastar/")}
     if "ultrastar_maker.py" in code or "compare_ultrastar.py" in code:
         mods |= {"cli", "compare"}
-    if mods & CHART_MODULES:
+    # chart code or the accuracy check itself: always quick + accuracy, even
+    # when test setup or baselines change in the same commit
+    triggers = sorted(mods & CHART_MODULES) + [f for f in ACCURACY_FILES if f in files]
+    if triggers:
         return ["-m", "accuracy or not accuracy"], (
-            "chart-making code changed (" + ", ".join(sorted(mods & CHART_MODULES)) +
+            "chart-making code or accuracy check changed (" + ", ".join(triggers) +
             "): quick suite + accuracy")
+    if any(EVERYTHING.search(f) for f in files):
+        return [], "test setup or dependencies changed: quick suite"
     tests = set(tests_using(mods)) | {f for f in code if f.startswith("tests/test_")
                                       and os.path.exists(os.path.join(HERE, f))}
     if not tests:
