@@ -168,3 +168,4 @@ Create `tests/` with pytest. These all ran as plain scripts and passed:
 > Then do section 9 steps 1 and 2: wire the synced-lyrics, key-snapping and preview features into the CLI and GUI,
 > add pygame to requirements, and write the pytest tests from section 8. I'll test the preview on my Windows
 > machine. Don't change the 15/BPM or tone-base logic.
+
