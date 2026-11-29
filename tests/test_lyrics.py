@@ -244,3 +244,17 @@ def test_unheard_word_never_jumps_before_its_neighbours():
     assert [w.text for w in words] == [t for l in lyrics for t in l]
     for a, b in zip(words, words[1:]):
         assert b.start >= a.start, (a, b)
+
+
+def test_search_page_labels_before_the_lyrics_are_dropped():
+    """Some LRCLIB entries start with a results page's labels (Blur - Song 2:
+    "Resumen / Letras / Videos ..."); they became notes in the intro."""
+    from ultrastar.lyrics import lrc_to_lines, parse_lrc, parse_lyrics
+    junk = "Resumen\n\nLetras\nVideos\nEscuchar\nOtras grabaciones\nResultados principales\n"
+    assert parse_lyrics(junk + "Woo-hoo\nI got my head checked\n") == [
+        ["Woo-hoo"], ["I", "got", "my", "head", "checked"]]
+    lrc = "[00:09.08] Resumen\n[00:11.64] Letras\n[00:17.58] Woo-hoo\n[00:28.82] I got my head checked\n"
+    lines, wins = lrc_to_lines(parse_lrc(lrc))
+    assert lines[0] == ["Woo-hoo"] and wins[0][0] == 17.58
+    # only at the start: a real line later on is kept, and normal lyrics are untouched
+    assert parse_lyrics("Hello\nLyrics\n") == [["Hello"], ["Lyrics"]]

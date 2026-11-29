@@ -9,9 +9,37 @@ def strip_backing(line):
     return re.sub(r"\s+", " ", out).strip()
 
 
+# Labels from a search-results page that some LRCLIB entries start with
+# (seen: "Resumen / Letras / Videos / Escuchar / Otras grabaciones /
+# Resultados principales" before Blur - Song 2).  Whisper then "finds" them in
+# the instrumental intro and they become notes people delete.
+PAGE_JUNK = {
+    "resumen", "letras", "letra", "videos", "vídeos", "escuchar", "otras grabaciones",
+    "resultados principales", "overview", "lyrics", "listen",
+    "other recordings", "top results", "songtext", "paroles", "testo",
+    "übersicht", "anhören", "écouter", "aperçu", "ascolta", "panoramica"}
+
+
+def _is_page_junk(line):
+    return re.sub(r"[\s:.]+", " ", line).strip().casefold() in PAGE_JUNK
+
+
+def drop_page_junk(lines):
+    """Leading lines that are web-page labels, not lyrics (see PAGE_JUNK).
+    `lines` are strings or (time, string) tuples; only the start is trimmed."""
+    k = 0
+    while k < len(lines):
+        body = lines[k][1] if isinstance(lines[k], tuple) else lines[k]
+        if body.strip() and not _is_page_junk(body):
+            break
+        k += 1
+    return lines[k:] if any(_is_page_junk(x[1] if isinstance(x, tuple) else x)
+                            for x in lines[:k]) else lines
+
+
 def parse_lyrics(text, keep_backing=False):
     lines = []
-    for ln in text.splitlines():
+    for ln in drop_page_junk(text.splitlines()):
         ln = ln.strip()
         if not ln or re.fullmatch(r"\[.*\]|\(.*\)", ln):
             continue
@@ -45,6 +73,7 @@ def lrc_to_lines(entries, keep_backing=False):
     """-> (lyric_lines, windows): token lists and the (start, end) seconds in
     which each line is sung according to the LRC clock."""
     lines, windows = [], []
+    entries = drop_page_junk(entries)
     for i, (t, body) in enumerate(entries):
         if not body or re.fullmatch(r"\[.*\]|\(.*\)", body):
             continue
