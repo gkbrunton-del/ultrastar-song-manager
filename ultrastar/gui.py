@@ -372,6 +372,7 @@ def run_gui():
     from . import settings, theme
     from .downloads_tab import DownloadsTab
     from .inventory_tab import InventoryTab
+    from .search_tab import SearchTab
     root = tk.Tk()
     root.title("UltraStar Song Manager")
     # wide enough for every Inventory button row, but never bigger than the screen
@@ -448,7 +449,7 @@ def run_gui():
     nb.pack(fill="both", expand=True, pady=(10, 0))
     tabs = {}
     for key, text in (("inv", "UltraStar Inventory"), ("ed", "UltraStar Generator"),
-                      ("dl", "Song Downloads")):
+                      ("ms", "Music Search"), ("dl", "Song Downloads")):
         tabs[key] = ttk.Frame(nb, padding=(12, 0, 12, 8))
         nb.add(tabs[key], text=f"  {text}  ")
 
@@ -476,8 +477,27 @@ def run_gui():
     inventory = InventoryTab(tabs["inv"], app)
     app.generation_finished = inventory.generation_finished
     downloads = DownloadsTab(tabs["dl"], app)
-    nb.bind("<<NotebookTabChanged>>",
-            lambda e: nb.select() == str(tabs["inv"]) and inventory.rescan(quiet=True))
+
+    def queue_download(url, artist, title, year="", genre=""):
+        """Music Search -> the Downloads queue, named as the chart list names it
+        (year/genre from the list; what's missing is looked up online)."""
+        added = bool(downloads.add_entry({"url": url, "title": f"{artist} - {title}",
+                                          "uploader": ""}, artist, title, year, genre))
+        if added:
+            downloads.log(f"Added from Music Search: {artist} - {title}")
+            downloads.status.config(text="Press Start to download the queue.")
+        downloads.update_buttons()
+        return added
+    app.queue_download = queue_download
+    app.queued_songs = lambda: downloads.queued_songs()
+    search = SearchTab(tabs["ms"], app)
+
+    def tab_changed(e):
+        if nb.select() == str(tabs["inv"]):
+            inventory.rescan(quiet=True)
+        elif nb.select() == str(tabs["ms"]):
+            search.refresh_library()
+    nb.bind("<<NotebookTabChanged>>", tab_changed)
 
     def toggle_theme():
         m = "light" if theme.mode() == "dark" else "dark"
@@ -489,6 +509,7 @@ def run_gui():
         theme.save_mode(m)
         theme.style_text(editor.logbox)
         downloads.restyle()
+        search.restyle()
         theme_btn.config(text=theme_label())
         outer.pack(fill="both", expand=True)
         inventory.table.redraw()
@@ -499,7 +520,12 @@ def run_gui():
     theme_btn = ttk.Button(head, text=theme_label(), command=toggle_theme)
     theme_btn.pack(side="right")
 
+    closed = []
+
     def on_close():
+        if closed:
+            return
+        closed.append(1)
         editor.stop()
         downloads.close()
         root.destroy()
@@ -519,4 +545,18 @@ def run_gui():
             inventory.rescan()
     root.after_idle(first_show)
     pump()
-    root.mainloop()
+    # Ctrl+C in the console window closes the app like the window's X (stops a
+    # running generation/download first) instead of ending in a traceback.  The
+    # pump above runs every 100 ms, which gives Python the chance to see it.
+    import signal
+    try:
+        old_sigint = signal.signal(signal.SIGINT, lambda *a: root.after(0, on_close))
+    except ValueError:                       # not the main thread (tests)
+        old_sigint = None
+    try:
+        root.mainloop()
+    except KeyboardInterrupt:
+        on_close()
+    finally:
+        if old_sigint is not None:
+            signal.signal(signal.SIGINT, old_sigint)

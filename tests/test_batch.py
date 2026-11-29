@@ -91,3 +91,29 @@ def test_no_generate_returns_folder(tmp_path, monkeypatch):
     res = batch.process_item({"url": "u", "artist": "A", "title": "B", "library": str(tmp_path),
                               "generate": False}, lambda m: None)
     assert res == str(tmp_path / "A - B")
+
+
+def test_year_and_genre_go_into_the_mp3_and_missing_ones_are_looked_up(monkeypatch):
+    from ultrastar.sources import songinfo
+    asked, wrote = [], []
+    monkeypatch.setattr(songinfo, "lookup", lambda a, t, log=None: asked.append(t) or
+                        {"year": "1994", "genre": "Rock", "source": "x"})
+    monkeypatch.setattr(batch, "read_song", lambda folder: folder)
+    monkeypatch.setattr(batch, "set_year_genre",
+                        lambda e, y, g: wrote.append((e, y, g)) or {"YEAR": y})
+    batch.tag_year_genre("F", "Oasis", "Wonderwall", "1995", "Britpop", lambda m: None)
+    assert asked == [] and wrote == [("F", "1995", "Britpop")]
+    batch.tag_year_genre("F", "Oasis", "Wonderwall", "1995", "", lambda m: None)
+    assert asked == ["Wonderwall"] and wrote[-1] == ("F", "1995", "Rock")
+
+
+def test_process_item_passes_year_and_genre_on(tmp_path, monkeypatch):
+    calls, seen = [], []
+    fake_sources(monkeypatch, calls)
+    monkeypatch.setattr(batch, "tag_year_genre",
+                        lambda folder, a, t, y="", g="", log=None: seen.append((a, y, g)))
+    batch.process_item({"url": "u", "artist": "Oasis", "title": "Wonderwall",
+                        "year": "1995", "genre": "Britpop", "library": str(tmp_path),
+                        "generate": False, "opts": None}, lambda m: None)
+    assert seen == [("Oasis", "1995", "Britpop")]
+

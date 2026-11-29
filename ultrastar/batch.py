@@ -12,8 +12,8 @@ import copy
 import os
 import shutil
 
-from .library import song_name
-from .sources import audio_extract, cover, video
+from .library import read_song, set_year_genre, song_name
+from .sources import audio_extract, cover, songinfo, video
 
 TARGET = "ultrastar.batch:process_item"
 STATUS = "@status "
@@ -25,7 +25,9 @@ def work_dir(library, key):
 
 
 def process_item(item, log=print):
-    """item: dict(url, artist, title, library, key, generate, opts).
+    """item: dict(url, artist, title, year, genre, library, key, generate, opts).
+    Year/genre (from Music Search, else looked up online) go into the MP3's
+    tags, so the chart and the Inventory get them even without generating.
     -> chart path, the song folder (generate off or failed to start), or
     'skipped:<reason>'."""
     def status(text):
@@ -72,6 +74,7 @@ def process_item(item, log=print):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     log(f"Wrote {final}")
+    tag_year_genre(final, artist, title, item.get("year", ""), item.get("genre", ""), log)
     if not item.get("generate") or item.get("opts") is None:
         return final
     status("Generating UltraStar file")
@@ -80,3 +83,24 @@ def process_item(item, log=print):
     opts.mp3 = os.path.join(final, name + ".mp3")
     opts.out_dir, opts.artist, opts.title, opts.lyrics = library, artist, title, ""
     return pipeline.generate(opts, log)
+
+
+def tag_year_genre(folder, artist, title, year="", genre="", log=print):
+    """Write year/genre into the new song's MP3 tags; what's missing is looked
+    up online first.  Optional: a failure is only logged."""
+    year, genre = str(year or ""), genre or ""
+    if not (year and genre):
+        try:
+            info = songinfo.lookup(artist, title, log)
+            year, genre = year or info.get("year", ""), genre or info.get("genre", "")
+        except Exception as e:                  # noqa: BLE001 - never stop a download
+            log(f"  (year/genre lookup skipped: {e})")
+    if not (year or genre):
+        return {}
+    try:
+        done = set_year_genre(read_song(folder), year, genre)
+        log(f"  year {year or '?'}, genre {genre or '?'}")
+        return done
+    except Exception as e:                      # noqa: BLE001
+        log(f"  (couldn't write year/genre to the MP3: {e})")
+        return {}

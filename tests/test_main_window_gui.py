@@ -116,7 +116,8 @@ def test_main_window_opens_scans_library_switches_theme_and_closes(
         seen["mode"] = (before, theme.mode(), theme.load_mode())
 
     run_main_window(monkeypatch, check)
-    assert seen["tabs"] == ["UltraStar Inventory", "UltraStar Generator", "Song Downloads"]
+    assert seen["tabs"] == ["UltraStar Inventory", "UltraStar Generator", "Music Search",
+                            "Song Downloads"]
     before, after, saved = seen["mode"]
     assert after != before and saved == after
 
@@ -297,3 +298,95 @@ def test_failed_link_is_reported(dl, monkeypatch):
     dl.tab.add_links()
     assert "Video unavailable" in dl.tab.logbox.get("1.0", "end")
     assert "1 link(s) failed" in dl.tab.status.cget("text")
+
+
+def test_music_search_names_the_song_and_the_queue_reports_it(dl):
+    t = dl.tab
+    assert t.add_entry({"url": "https://www.youtube.com/watch?v=q", "title": "Some Video Title",
+                        "uploader": "Chan"}, "Pulp", "Common People") == 1
+    assert [(i["artist"], i["title"], i["state"]) for i in t.items] == [
+        ("Pulp", "Common People", "waiting")]
+    assert t.queued_songs() == [("Pulp", "Common People")]
+
+
+def test_music_search_adds_show_up_in_the_downloads_queue(
+        tmp_path, monkeypatch, no_display_check):
+    lib = tmp_path / "lib"
+    make_song(lib, "Oasis - Wonderwall")
+    settings.put("library", str(lib))
+    seen = {}
+
+    def check(root, made):
+        app, dl = made["app"], made["DownloadsTab"]
+        assert app.queue_download("https://www.youtube.com/watch?v=cp", "Pulp",
+                                  "Common People") is True
+        assert app.queue_download("https://www.youtube.com/watch?v=cp", "Pulp",
+                                  "Common People") is False      # already queued
+        root.update()
+        rows = [dl.tree.item(i, "values") for i in dl.tree.get_children()]
+        seen["rows"] = [(r[0], r[1], r[4]) for r in rows]
+        seen["start"] = dl.start_btn.instate(["!disabled"])
+        seen["queued"] = app.queued_songs()
+
+    run_main_window(monkeypatch, check)
+    assert seen["rows"] == [("Pulp", "Common People", "Waiting")]
+    assert seen["start"] and seen["queued"] == [("Pulp", "Common People")]
+
+
+def test_ctrl_c_in_the_console_closes_the_window_cleanly(
+        tmp_path, monkeypatch, no_display_check):
+    import signal
+    lib = tmp_path / "lib"
+    make_song(lib, "A - B")
+    settings.put("library", str(lib))
+    before = signal.getsignal(signal.SIGINT)
+    seen = {}
+
+    def fake_mainloop(self, n=0):
+        handler = signal.getsignal(signal.SIGINT)
+        seen["ours"] = handler is not before
+        handler(signal.SIGINT, None)                 # what Ctrl+C does
+        end = time.time() + 5
+        while time.time() < end:
+            try:
+                self.update()
+                self.winfo_exists()
+            except tk.TclError:                      # window gone: closed
+                seen["closed"] = True
+                return
+            time.sleep(0.02)
+    monkeypatch.setattr(tk.Tk, "mainloop", fake_mainloop)
+    gui.run_gui()
+    assert seen == {"ours": True, "closed": True}
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_keyboard_interrupt_from_mainloop_is_not_a_traceback(
+        tmp_path, monkeypatch, no_display_check):
+    lib = tmp_path / "lib"
+    make_song(lib, "A - B")
+    settings.put("library", str(lib))
+
+    def fake_mainloop(self, n=0):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(tk.Tk, "mainloop", fake_mainloop)
+    gui.run_gui()                                    # returns quietly
+
+
+def test_queue_shows_year_and_genre_and_looks_up_the_missing_ones(dl, monkeypatch):
+    asked = []
+    monkeypatch.setattr(downloads_tab.songinfo, "lookup", lambda a, t, log=None:
+                        asked.append(t) or {"year": "1995", "genre": "Britpop",
+                                            "source": "x"})
+    t = dl.tab
+    t.add_entry({"url": "https://www.youtube.com/watch?v=a", "title": "x"},
+                "Pulp", "Common People", "1995", "Indie")
+    t.add_entry({"url": "https://www.youtube.com/watch?v=b", "title": "x"},
+                "Blur", "Country House", "1995", "")
+    vals = [t.tree.item(i, "values") for i in t.tree.get_children()]
+    assert [v[:4] for v in vals] == [("Pulp", "Common People", "1995", "Indie"),
+                                     ("Blur", "Country House", "1995", "Britpop")]
+    assert asked == ["Country House"]                # only the one missing a genre
+    t.start()
+    assert t.job.started[0]["year"] == "1995" and t.job.started[0]["genre"] == "Indie"
+

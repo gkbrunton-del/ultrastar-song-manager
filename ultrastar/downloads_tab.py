@@ -7,11 +7,11 @@ import shutil
 
 from . import batch
 from .library import song_name
-from .sources import video
+from .sources import songinfo, video
 from .worker import Job
 
-COLS = (("artist", "Artist", 170), ("title", "Title", 220),
-        ("status", "Status", 230), ("url", "Link", 260))
+COLS = (("artist", "Artist", 170), ("title", "Title", 220), ("year", "Year", 54),
+        ("genre", "Genre", 100), ("status", "Status", 230), ("url", "Link", 260))
 FINISHED = ("done", "skipped")
 
 
@@ -120,7 +120,8 @@ class DownloadsTab:
         return next((i for i in self.items if i["key"] == key), None)
 
     def show(self, it):
-        values = (it["artist"], it["title"], it["status"], it["url"])
+        values = (it["artist"], it["title"], it.get("year", ""), it.get("genre", ""),
+                  it["status"], it["url"])
         iid = str(it["key"])
         if self.tree.exists(iid):
             self.tree.item(iid, values=values, tags=(it["state"],))
@@ -238,12 +239,18 @@ class DownloadsTab:
             self.update_buttons()
         self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
 
-    def add_entry(self, e):
-        """Queue one video ({"url", "title", "uploader"}). -> 1 if added."""
+    def add_entry(self, e, artist=None, title=None, year="", genre=""):
+        """Queue one video ({"url", "title", "uploader"}). -> 1 if added.
+        artist/title name the song (Music Search knows them); else they are
+        guessed from the video's title.  Year/genre not given are looked up
+        online in the background (shown in the queue, written to the MP3)."""
         if any(i["url"] == e["url"] and i["state"] != "done" for i in self.items):
             return 0
-        artist, title = video.artist_title_from_video(e.get("title", ""), e.get("uploader", ""))
+        if not (artist and title):
+            artist, title = video.artist_title_from_video(e.get("title", ""),
+                                                          e.get("uploader", ""))
         it = {"key": self.next_key, "url": e["url"], "artist": artist, "title": title,
+              "year": str(year or ""), "genre": genre or "",
               "video_title": e.get("title", ""), "state": "waiting", "status": "Waiting"}
         self.next_key += 1
         self.items.append(it)
@@ -252,7 +259,28 @@ class DownloadsTab:
             self.set_state(it, "failed", "Needs Artist/Title (Edit...)")
         else:
             self.show(it)
+            self.fill_year_genre(it)
         return 1
+
+    def fill_year_genre(self, it):
+        """Look up a queued song's missing year/genre (iTunes / MusicBrainz)."""
+        if (it["year"] and it["genre"]) or it["state"] != "waiting":
+            return
+        artist, title = it["artist"], it["title"]
+
+        def done(info):
+            if (it["artist"], it["title"]) != (artist, title):
+                return                       # renamed meanwhile
+            it["year"] = it["year"] or info.get("year", "")
+            it["genre"] = it["genre"] or info.get("genre", "")
+            if it in self.items:
+                self.show(it)
+        self.app.run_bg(lambda report: songinfo.lookup(artist, title), done,
+                        lambda err: None)
+
+    def queued_songs(self):
+        """(artist, title) of every song in the queue that isn't finished."""
+        return [(i["artist"], i["title"]) for i in self.items if i["state"] != "done"]
 
     def check_exists(self, it):
         lib = self.app.library()
@@ -274,9 +302,12 @@ class DownloadsTab:
         got = ask_artist_title(self.root, "Edit Artist/Title", it["artist"], it["title"])
         if not got:
             return
+        if tuple(got) != (it["artist"], it["title"]):
+            it["year"] = it["genre"] = ""        # another song: look them up again
         it["artist"], it["title"] = got
         if not self.check_exists(it):
             self.set_state(it, "waiting", "Waiting")
+            self.fill_year_genre(it)
         self.update_buttons()
 
     def remove(self):
@@ -336,6 +367,7 @@ class DownloadsTab:
         self.current = it
         self.set_state(it, "working", "Starting")
         self.job.start({"url": it["url"], "artist": it["artist"], "title": it["title"],
+                        "year": it.get("year", ""), "genre": it.get("genre", ""),
                         "library": self.app.library(), "key": it["key"],
                         "generate": self.gen.get(), "opts": opts})
         self.status.config(text=f"Working on {song_name(it['artist'], it['title'])}")
