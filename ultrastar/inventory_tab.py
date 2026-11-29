@@ -142,6 +142,7 @@ class InventoryTab:
             ("Preview Song", self.preview, "1", "playable"),
             ("Open Folder", self.open_folder, "1", "row"),
             ("Rename...", self.rename, "1", "write"),
+            ("Backups...", self.backups, "1", "chart"),
             (None, None, None, None),
             ("Generate UltraStar File(s)...", self.generate_any, "n", "mp3"),
             ("Find Cover(s)", self.cover_any, "n", "write"),
@@ -383,7 +384,7 @@ class InventoryTab:
             msg += "\n\nA song is being worked on now; this one joins the Generator queue."
         if e.chart:
             msg += (f"\n\nThis REPLACES the existing chart {os.path.basename(e.chart)}"
-                    " (a copy is kept as .bak if there isn't one already).")
+                    " (a dated copy goes to Backups...).")
         if not messagebox.askyesno("Generate UltraStar File", msg, icon="warning",
                                    default="no", parent=self.root):
             return
@@ -421,6 +422,12 @@ class InventoryTab:
             return
         self.status.config(text=f"Renamed to {new}")
         self.refresh_folder(e.folder, dst)
+
+    def backups(self):
+        e = self.entry()
+        if e and e.chart:
+            BackupDialog(self.app, e, lambda: self.refresh_folder(e.folder),
+                         busy=self.busy(e))
 
     def delete(self):
         from tkinter import messagebox
@@ -568,8 +575,8 @@ class InventoryTab:
                "another, with the settings on the UltraStar Generator tab?\n\nThey join "
                "the queue on the UltraStar Generator tab.")
         if have:
-            msg += (f"\n\n{len(have)} of them already have one; it will be REPLACED (a copy "
-                    "is kept as .bak if there isn't one already).")
+            msg += (f"\n\n{len(have)} of them already have one; it will be REPLACED (a dated "
+                    "copy of each goes to Backups...).")
         if not messagebox.askyesno("Generate UltraStar Files", msg, icon="warning",
                                    default="no", parent=self.root):
             return
@@ -914,3 +921,113 @@ class CoverDialog:
                 self.save_btn.state(["!disabled"])
                 self.status.config(text=f"Couldn't save: {err}")
         self.app.run_bg(work, done, failed)
+
+
+class BackupDialog:
+    """The dated copies of a song's chart (backups.py), newest first: open
+    one in the Chart Editor to look at it, or restore it (the current chart
+    is backed up first, so a restore can be undone too)."""
+
+    def __init__(self, app, entry, on_restored, busy=False):
+        import tkinter as tk
+        from tkinter import ttk
+
+        from . import backups, theme
+        self.app, self.e, self.on_restored, self.busy = app, entry, on_restored, busy
+        self.win = win = tk.Toplevel(app.root)
+        win.title(f"Backups: {entry.name}")
+        win.transient(app.root)
+        win.geometry("600x380")
+        theme.dark_title_bar(win, theme.mode() == "dark")
+        f = ttk.Frame(win, padding=14)
+        f.pack(fill="both", expand=True)
+        self.items = backups.list_backups(entry.chart)
+        orig = entry.chart + ".bak"
+        if os.path.isfile(orig):
+            self.items.append(dict(file=orig, time="", reason="the first original (.bak)"))
+        ttk.Label(f, text=("Copies of the chart made before it was overwritten, newest "
+                           "first." if self.items else
+                           "No backups yet: one is made each time the chart is "
+                           "overwritten (Generate, Chart Editor save, header changes)."),
+                  style="Sub.TLabel", wraplength=560, justify="left").pack(anchor="w")
+        self.tree = ttk.Treeview(f, columns=("when", "why"), show="headings", height=10,
+                                 selectmode="browse")
+        self.tree.heading("when", text="Saved")
+        self.tree.heading("why", text="Made")
+        self.tree.column("when", width=180, stretch=False)
+        self.tree.column("why", width=360)
+        self.tree.pack(fill="both", expand=True, pady=10)
+        for i, it in enumerate(self.items):
+            when = backups.describe(dict(it, reason="")) if it["time"] else ""
+            self.tree.insert("", "end", iid=str(i), values=(when, it.get("reason", "")))
+        self.tree.bind("<<TreeviewSelect>>", lambda ev: self._buttons())
+        self.tree.bind("<Double-1>", lambda ev: self.view())
+        bottom = ttk.Frame(f)
+        bottom.pack(fill="x")
+        self.status = ttk.Label(bottom, text=("The song is queued or being generated: "
+                                              "restore when it has finished." if busy else ""),
+                                style="Status.TLabel")
+        self.status.pack(side="left")
+        ttk.Button(bottom, text="Close", command=win.destroy).pack(side="right")
+        self.restore_btn = ttk.Button(bottom, text="Restore", style="Accent.TButton",
+                                      command=self.restore, state="disabled")
+        self.restore_btn.pack(side="right", padx=(0, 8))
+        self.view_btn = ttk.Button(bottom, text="Open in Chart Editor", command=self.view,
+                                   state="disabled")
+        self.view_btn.pack(side="right", padx=(0, 8))
+        win.bind("<Escape>", lambda ev: win.destroy())
+
+    def chosen(self):
+        sel = self.tree.selection()
+        return self.items[int(sel[0])] if sel else None
+
+    def _buttons(self):
+        it = self.chosen()
+        self.view_btn.state(["!disabled"] if it else ["disabled"])
+        self.restore_btn.state(["!disabled"] if it and not self.busy else ["disabled"])
+
+    def view(self):
+        """Opens a copy in a temporary folder (with the song's audio), so a
+        save in the editor can't overwrite the backup or the real chart."""
+        import tempfile
+        it = self.chosen()
+        if not it:
+            return
+        d = tempfile.mkdtemp(prefix="usm_backup_")
+        tmp = os.path.join(d, os.path.basename(self.e.chart))
+        shutil.copyfile(it["file"], tmp)
+        if self.e.mp3:
+            dst = os.path.join(d, os.path.basename(self.e.mp3))
+            try:
+                os.link(self.e.mp3, dst)
+            except OSError:
+                try:
+                    shutil.copyfile(self.e.mp3, dst)
+                except OSError:
+                    pass
+        try:
+            from .preview import show_editor
+            show_editor(tmp, master=self.app.root)
+        except Exception as err:
+            self.status.config(text=f"Couldn't open it: {err}")
+
+    def restore(self):
+        from tkinter import messagebox
+
+        from . import backups
+        it = self.chosen()
+        if not it or self.busy:
+            return
+        label = backups.describe(it) if it["time"] else it["reason"]
+        if not messagebox.askyesno(
+                "Restore Backup", f"Replace the chart of\n\n{self.e.name}\n\nwith the copy "
+                f"from {label}?\n\nThe current chart is backed up first.",
+                icon="warning", default="no", parent=self.win):
+            return
+        try:
+            backups.restore(it["file"], self.e.chart)
+        except OSError as err:
+            self.status.config(text=f"Couldn't restore: {err}")
+            return
+        self.win.destroy()
+        self.on_restored()

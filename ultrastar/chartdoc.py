@@ -512,6 +512,8 @@ class ChartDoc:
         if os.path.exists(path) and not os.path.exists(backup_path(path)):
             shutil.copy2(path, backup_path(path))
             bak = backup_path(path)
+        from .backups import make_backup
+        make_backup(path, "before Chart Editor save")
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(self.lines_out()) + "\n")

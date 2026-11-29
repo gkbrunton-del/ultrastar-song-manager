@@ -86,6 +86,15 @@ def _feedback_archive(txt, log):
         log(f"  (couldn't keep the edited chart for the accuracy report: {e})")
 
 
+def _backup(txt, log):
+    """A dated copy of the chart about to be replaced (backups.py)."""
+    from .backups import make_backup
+    if os.path.isfile(txt):
+        b = make_backup(txt, "before Generate")
+        if b:
+            log(f"  previous chart backed up as .backups/{os.path.basename(b)}")
+
+
 def _feedback_snapshot(txt, opts, info, log):
     """Keep the chart as generated, so later manual edits can be measured."""
     try:
@@ -391,6 +400,7 @@ def generate(opts, log=print):
                               encoding="utf-8") as f:
                         f.write(fetched[key_])
         _feedback_archive(txt, log)
+        _backup(txt, log)
         write_txt(txt, opts, notes, bpm, int(round(gap_s * 1000)), name + ".mp3", meta)
         _feedback_snapshot(txt, opts, dict(bpm=bpm, gap_ms=int(round(gap_s * 1000)),
                                            notes=len(notes), isolated=isolated,

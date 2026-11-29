@@ -156,9 +156,9 @@ def clear_issue(folder):
 
 
 # ------------------------------------------------------------- editing ---
-def _rewrite_header(chart, change):
+def _rewrite_header(chart, change, reason="before a header change"):
     """Apply change(dict of header tags) to a chart, keeping its encoding,
-    line order and every non-header line."""
+    line order and every non-header line (a dated copy goes to .backups/)."""
     with open(chart, "rb") as f:
         text, enc = _decode(f.read())
     lines = text.splitlines()
@@ -182,6 +182,10 @@ def _rewrite_header(chart, change):
             at = next((i + 1 for i, ln in enumerate(out) if ln.upper().startswith("#MP3:")),
                       len(out))
             out.insert(at, f"#{k}:{v}")
+    if new == tags:
+        return
+    from .backups import make_backup
+    make_backup(chart, reason)
     with open(chart, "w", encoding=enc, errors="replace", newline="\n") as f:
         f.write("\n".join(out + lines[head:]) + "\n")
 
@@ -251,7 +255,7 @@ def rename_song(folder, artist, title):
                 if tags.get(k):
                     tags[k] = renamed(tags[k])
             return tags
-        _rewrite_header(entry.chart, change)
+        _rewrite_header(entry.chart, change, "before Rename")
     for fn in os.listdir(folder):
         to = renamed(fn)
         if to != fn:
