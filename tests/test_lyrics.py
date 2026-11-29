@@ -268,3 +268,72 @@ def test_backing_words_are_the_mostly_bracketed_ones():
     assert backing_words(lrc) == {"together", "west", "go"}
     assert backing_words("I said maybe (maybe)\nmaybe\n") == set()      # mostly lead
     assert backing_key(" West,") == "west"
+
+
+def test_artist_variants_try_each_act_without_the():
+    assert lyrics.artist_variants("The Fugees & Lauryn Hill") == [
+        "The Fugees & Lauryn Hill", "The Fugees", "Fugees", "Lauryn Hill"]
+    assert lyrics.artist_variants("Oasis") == ["Oasis"]
+    assert lyrics.artist_variants("Eminem feat. Rihanna") == [
+        "Eminem feat. Rihanna", "Eminem", "Rihanna"]
+    assert lyrics.artist_variants("AC/DC") == ["AC/DC"]
+
+
+def _fake_lrclib(entries):
+    """get(url) answering like LRCLIB from a list of song dicts."""
+    import json, urllib.error, urllib.parse
+    seen = []
+
+    def get(url):
+        seen.append(url)
+        q = dict(urllib.parse.parse_qsl(url.split("?", 1)[1]))
+        if "/get?" in url:
+            for e in entries:
+                if e["artistName"] == q["artist_name"] and e["trackName"] == q["track_name"]:
+                    return e
+            raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+        if "q" in q:
+            return [e for e in entries if q["q"].lower() in e["trackName"].lower()]
+        return [e for e in entries if q["artist_name"].lower() in e["artistName"].lower()
+                and q["track_name"].lower() in e["trackName"].lower()]
+    return get, seen
+
+
+KMS = dict(artistName="Fugees", trackName="Killing Me Softly", duration=254,
+           plainLyrics="Strumming my pain with his fingers", syncedLyrics=None)
+
+
+def test_fetch_lyrics_finds_the_song_under_one_act_of_a_joint_name():
+    get, seen = _fake_lrclib([KMS])
+    logs = []
+    got = lyrics.fetch_lyrics("The Fugees & Lauryn Hill", "Killing Me Softly", 253.9,
+                              logs.append, get=get)
+    assert got["plain"].startswith("Strumming")
+    assert any("Fugees'" in m for m in logs)
+
+
+def test_fetch_lyrics_part_of_a_name_needs_about_the_same_length():
+    other = dict(KMS, artistName="Lauryn Hill", duration=300, plainLyrics="something else")
+    get, _ = _fake_lrclib([other])
+    assert lyrics.fetch_lyrics("Fugees & Lauryn Hill", "Killing Me Softly", 254,
+                               lambda m: None, get=get) is None
+
+
+def test_fetch_lyrics_title_only_search_keeps_the_right_artist():
+    wrong = dict(KMS, artistName="Roberta Flack", plainLyrics="the original")
+    right = dict(KMS, artistName="The Fugees", plainLyrics="the cover")
+    get, seen = _fake_lrclib([wrong, right])
+    real = get
+
+    def strict(url):                # artist searches find nothing: only "q=" works
+        return [] if "artist_name" in url and "/search?" in url else real(url)
+    got = lyrics.fetch_lyrics("Fugees", "Killing Me Softly", 254, lambda m: None, get=strict)
+    assert any("q=" in u for u in seen)
+    assert got["plain"] == "the cover"
+
+
+def test_fetch_lyrics_title_only_search_drops_other_artists():
+    wrong = dict(KMS, artistName="Roberta Flack", plainLyrics="the original")
+    get, _ = _fake_lrclib([wrong])
+    assert lyrics.fetch_lyrics("Fugees", "Killing Me Softly", 254,
+                               lambda m: None, get=get) is None

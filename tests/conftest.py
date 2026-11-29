@@ -64,9 +64,14 @@ def pytest_runtest_makereport(item, call):
 
 
 @pytest.fixture(autouse=True)
-def _no_alignment_model(monkeypatch):
+def _no_alignment_model(request, monkeypatch):
     """Tests stay offline: the wav2vec2 forced-alignment model is never loaded
-    (or downloaded). test_force_align.py replaces it with fakes."""
+    (or downloaded). test_force_align.py replaces it with fakes. The accuracy
+    tests (real songs, -m accuracy) use the real model when torchaudio and
+    the model are there, so the baselines measure and protect it; without
+    them realign() logs that it skipped and the chart is made without it."""
+    if request.node.get_closest_marker("accuracy"):
+        return
     from ultrastar import force_align
 
     def no_model(device=None):

@@ -151,6 +151,20 @@ def realign(words, vocals, lang="en", log=None, min_score=MIN_SCORE, min_move=MI
             continue
         w.start, w.end = s1, max(w.end, s1 + 0.1)
         moved += 1
+        # words the move jumped over keep their order: they follow to where
+        # the aligner hears them (or just after the word before)
+        prev = w
+        for j in range(1, len(ws)):
+            x = ws[j]
+            if x.start >= prev.start + 0.08:
+                break
+            a = got[j][0] if got[j] is not None else None
+            x.start = a if a is not None and a >= prev.start + 0.08 else prev.start + 0.1
+            x.end = max(x.end, x.start + 0.08)
+            prev = x
+        for a, b in zip(ws, ws[1:]):
+            if a.end > b.start:
+                a.end = b.start
     if log:
         log(f"Forced alignment (wav2vec2): {moved} line starts moved later")
     return moved

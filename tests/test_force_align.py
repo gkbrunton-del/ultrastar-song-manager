@@ -67,3 +67,17 @@ def test_realign_does_nothing_for_other_languages_or_without_the_model(monkeypat
     logs = []
     assert fa.realign(words, np.zeros(SR * 3), log=logs.append) == 0
     assert "skipped" in logs[0] and words[0].start == 1.0
+
+
+def test_realign_keeps_word_order_when_the_start_jumps_past_the_next_word(monkeypatch):
+    # Killing Me Softly: "I heard he sang" came out as "heard I he sang"
+    monkeypatch.setattr(fa, "available", lambda lang="en": True)
+    monkeypatch.setattr(fa, "load_model", lambda device=None: (None, "cpu"))
+    monkeypatch.setattr(fa, "align_line", lambda m, d, a, words, s, e: [
+        (59.4, 59.6, 0.9), (59.7, 60.0, 0.8), None, None])
+    words = [Word("I", 58.5, 59.2, line=0), Word("heard", 59.2, 59.5, line=0),
+             Word("he", 59.5, 59.7, line=0), Word("sang", 60.4, 61.0, line=0)]
+    assert fa.realign(words, np.zeros(SR * 62, dtype=np.float32)) == 1
+    assert [w.text for w in sorted(words, key=lambda w: w.start)] == ["I", "heard", "he", "sang"]
+    assert [w.start for w in words] == [59.4, 59.7, pytest.approx(59.8), 60.4]
+    assert all(a.end <= b.start for a, b in zip(words, words[1:]))

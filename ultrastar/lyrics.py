@@ -99,33 +99,85 @@ def read_lyrics(path, keep_backing=False):
     return parse_lyrics(text, keep_backing), None
 
 
-def fetch_lyrics(artist, title, duration, log):
+_ARTIST_SPLIT = re.compile(r"\s*(?:&|,|;|\bfeat\.?|\bft\.?|\bfeaturing\b|\bx\b|"
+                           r"\band\b|\bwith\b|\bvs\.?)\s*", re.I)
+
+
+def artist_variants(artist):
+    """Names to try on LRCLIB, as given first.  Download titles name every
+    act ("The Fugees & Lauryn Hill") but LRCLIB files the song under one
+    ("Fugees"), and a search with the whole name finds nothing.
+    -> ["The Fugees & Lauryn Hill", "The Fugees", "Fugees", "Lauryn Hill"]"""
+    out = []
+
+    def add(a):
+        a = a.strip(" -")
+        if a and a.casefold() not in [o.casefold() for o in out]:
+            out.append(a)
+    add(artist)
+    for part in [p for p in _ARTIST_SPLIT.split(artist or "") if p.strip()]:
+        add(part)
+        add(re.sub(r"^the\s+", "", part.strip(), flags=re.I))
+    return out
+
+
+def _name_key(s):
+    return re.sub(r"^the", "", re.sub(r"[^\w]", "", (s or "").casefold()))
+
+
+def _artist_matches(found, variants):
+    f = _name_key(found)
+    return bool(f) and any(_name_key(v) and (_name_key(v) in f or f in _name_key(v))
+                           for v in variants)
+
+
+def fetch_lyrics(artist, title, duration, log, get=None):
     """Look up lyrics on LRCLIB (https://lrclib.net), a free open API.
+    Tries the artist as given, then each act in it without "The"
+    (artist_variants), then a title-only search keeping results by one of
+    those acts that are about as long as the song.
     -> {'plain': str|None, 'synced': str|None} or None"""
     import json
     import urllib.error
     import urllib.parse
     import urllib.request
 
-    def get(url):
-        req = urllib.request.Request(url, headers={"User-Agent": "UltraStarMaker/1.0"})
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return json.loads(r.read().decode("utf-8"))
+    if get is None:
+        def get(url):
+            req = urllib.request.Request(url, headers={"User-Agent": "UltraStarMaker/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return json.loads(r.read().decode("utf-8"))
 
     base = "https://lrclib.net/api/"
     log(f"Looking up lyrics on LRCLIB: {artist} - {title}")
+    variants = artist_variants(artist)
+
+    def usable(cs):
+        return [c for c in cs if isinstance(c, dict)
+                and (c.get("plainLyrics") or c.get("syncedLyrics"))]
     try:
         cands = []
-        try:
-            cands.append(get(base + "get?" + urllib.parse.urlencode({
-                "artist_name": artist, "track_name": title,
-                "duration": int(round(duration))})))
-        except urllib.error.HTTPError:
-            pass
-        res = get(base + "search?" + urllib.parse.urlencode(
-            {"track_name": title, "artist_name": artist}))
-        cands += [r for r in res if isinstance(r, dict)]
-        cands = [c for c in cands if c.get("plainLyrics") or c.get("syncedLyrics")]
+        for a in variants:
+            try:
+                cands.append(get(base + "get?" + urllib.parse.urlencode({
+                    "artist_name": a, "track_name": title,
+                    "duration": int(round(duration))})))
+            except urllib.error.HTTPError:
+                pass
+            res = get(base + "search?" + urllib.parse.urlencode(
+                {"track_name": title, "artist_name": a}))
+            cands = usable(cands + list(res or []))
+            if a != artist:     # a part of the name: same title by someone else?
+                cands = [c for c in cands if abs((c.get("duration") or 0) - duration) <= 5]
+            if cands:
+                if a != artist:
+                    log(f"  (found under the artist name '{a}')")
+                break
+        if not cands:
+            res = get(base + "search?" + urllib.parse.urlencode({"q": title}))
+            cands = [c for c in usable(res or [])
+                     if _artist_matches(c.get("artistName"), variants)
+                     and abs((c.get("duration") or 0) - duration) <= 5]
         if not cands:
             log("  No lyrics found online.")
             return None
