@@ -44,7 +44,7 @@ class DownloadsTab:
         ttk.Button(add, text="Paste", command=self.paste).grid(
             row=1, column=1, sticky="new", padx=(10, 0), pady=(6, 0))
         self.gen = tk.BooleanVar(value=True)
-        ttk.Checkbutton(add, text="Generate the UltraStar file after downloading "
+        ttk.Checkbutton(add, text="Generate UltraStar File after downloading "
                         "(uses the UltraStar Editor tab's settings)",
                         variable=self.gen).grid(row=2, column=0, sticky="w", pady=(8, 0))
 
@@ -271,7 +271,7 @@ class DownloadsTab:
         if len(sel) != 1:
             return
         it = sel[0]
-        got = ask_artist_title(self.root, "Artist and Title", it["artist"], it["title"])
+        got = ask_artist_title(self.root, "Edit Artist/Title", it["artist"], it["title"])
         if not got:
             return
         it["artist"], it["title"] = got

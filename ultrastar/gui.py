@@ -163,7 +163,7 @@ def build_editor(parent, root, app):
 
     def log(msg):
         msg = str(msg)
-        tag = ("err" if msg.startswith(("ERROR", "WARNING", "!!!!", "Chart Editor failed", "Song Preview failed",
+        tag = ("err" if msg.startswith(("ERROR", "WARNING", "!!!!", "UltraStar File Editor failed", "Preview Song failed",
                                         "Traceback", "  Demucs")) else
                "ok" if msg.startswith(("Finished", "Wrote")) else
                "muted" if msg.startswith("-" * 10) else ())
@@ -175,7 +175,7 @@ def build_editor(parent, root, app):
             show_editor(chart, ref, master=root)
         except Exception as e:
             import traceback
-            log(f"Chart Editor failed: {e}")
+            log(f"UltraStar File Editor failed: {e}")
             log(traceback.format_exc())
 
     def editor_target():
@@ -190,7 +190,7 @@ def build_editor(parent, root, app):
         chart, ref = editor_target()
         if chart:
             if ref:
-                log(f"Chart Editor: outlining {os.path.basename(ref)} as the reference")
+                log(f"UltraStar File Editor: outlining {os.path.basename(ref)} as the reference")
             open_preview(chart, ref)
         else:
             update_editor_btn()
@@ -200,7 +200,7 @@ def build_editor(parent, root, app):
             show_song_preview(chart, master=root)
         except Exception as e:
             import traceback
-            log(f"Song Preview failed: {e}")
+            log(f"Preview Song failed: {e}")
             log(traceback.format_exc())
 
     def open_song_preview():
@@ -211,7 +211,7 @@ def build_editor(parent, root, app):
             show_song_preview(chart, master=root)
         except Exception as e:
             import traceback
-            log(f"Song Preview failed: {e}")
+            log(f"Preview Song failed: {e}")
             log(traceback.format_exc())
 
     def update_editor_btn(*_):

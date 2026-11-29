@@ -713,7 +713,7 @@ def to_markdown(rep):
         out += [f"## {titles[name]}: {s['songs']} song(s)", ""]
         if not s["songs"]:
             out += ["Nothing to compare yet." + (
-                " Generate songs, fix them in the Chart Editor, then run this again."
+                " Generate songs, fix them in the UltraStar File Editor, then run this again."
                 if name == "edited" else ""), ""]
             continue
         out += [f"- Notes: {s['auto_notes']} auto, {s['edit_notes']} after editing, "

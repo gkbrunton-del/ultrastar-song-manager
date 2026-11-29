@@ -339,7 +339,7 @@ class ChartEditor:
 
     def show_help(self):
         from tkinter import messagebox
-        messagebox.showinfo("Chart Editor help", HELP, parent=self.win)
+        messagebox.showinfo("UltraStar File Editor help", HELP, parent=self.win)
 
     def load_panel(self):
         """Show the selected note's attributes (or the multi-select summary)."""
@@ -891,7 +891,7 @@ class ChartEditor:
         self.refresh_ui()
 
     def refresh_ui(self):
-        title = ("Chart Editor - " + os.path.basename(self.doc.path)
+        title = ("UltraStar File Editor - " + os.path.basename(self.doc.path)
                  + (" *" if self.doc.dirty else ""))
         if self.ref_path:
             title += "  (outlined = " + os.path.basename(self.ref_path) + ")"
@@ -924,7 +924,7 @@ class ChartEditor:
         if self.doc.dirty and not self.doc.read_only:
             from tkinter import messagebox
             ans = messagebox.askyesnocancel(
-                "Chart Editor", "Save changes to " + os.path.basename(self.doc.path) + "?",
+                "UltraStar File Editor", "Save changes to " + os.path.basename(self.doc.path) + "?",
                 parent=self.win)
             if ans is None or (ans and not self.save()):
                 return

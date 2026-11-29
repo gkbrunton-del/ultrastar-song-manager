@@ -44,7 +44,7 @@ def main():
                     help="don't fill wordless sung passages (needs vocal isolation anyway)")
     ap.add_argument("--preview", "--edit", dest="preview", metavar="FILE", nargs="?",
                     const=True, default=None,
-                    help="open FILE (an UltraStar .txt) in the Chart Editor; with an "
+                    help="open FILE (an UltraStar .txt) in the UltraStar File Editor; with an "
                          "mp3 and no FILE, open the generated chart")
     ap.add_argument("--ref", metavar="FILE", default=None,
                     help="reference chart to overlay in the preview (e.g. a 'Good' chart)")

@@ -99,7 +99,8 @@ class InventoryTab:
                    command=lambda: self.table.check_all(False)).pack(side="left", padx=(6, 0))
         self.ticked = ttk.Label(batch, text="", style="Sub.TLabel", width=12)
         self.ticked.pack(side="left", padx=(10, 6))
-        self.gen_btn = ttk.Button(batch, text="Generate...", command=self.generate_checked)
+        self.gen_btn = ttk.Button(batch, text="Generate UltraStar Files...",
+                                  command=self.generate_checked)
         self.covers_btn = ttk.Button(batch, text="Find Covers", command=self.find_missing_covers)
         self.info_btn = ttk.Button(batch, text="Fill Year/Genre", command=self.fill_missing_info)
         self.report_btn = ttk.Button(batch, text="Accuracy Report",
@@ -118,7 +119,7 @@ class InventoryTab:
         self.actions = [
             ("Load into Editor", self.load, "row", True),
             ("Preview Song", self.preview, "playable", True),
-            ("Chart Editor", self.chart_editor, "chart", True),
+            ("UltraStar File Editor", self.chart_editor, "chart", True),
             ("Open Folder", self.open_folder, "row", True),
             ("Find Cover...", self.find_cover, "row", True),
             ("Year/Genre...", self.year_genre, "row", True),
@@ -284,7 +285,7 @@ class InventoryTab:
         if e.chart:
             msg += (f"\n\nThis REPLACES the existing chart {os.path.basename(e.chart)}"
                     " (a copy is kept as .bak if there isn't one already).")
-        if not messagebox.askyesno("Generate UltraStar file", msg, icon="warning",
+        if not messagebox.askyesno("Generate UltraStar File", msg, icon="warning",
                                    default="no", parent=self.root):
             return
         if e.chart:
@@ -298,7 +299,7 @@ class InventoryTab:
         e = self.entry()
         if not e:
             return
-        got = ask_artist_title(self.root, "Rename song", e.artist, e.title)
+        got = ask_artist_title(self.root, "Rename Song", e.artist, e.title)
         if not got:
             return
         artist, title = got
@@ -306,14 +307,14 @@ class InventoryTab:
         if new == e.name and (artist, title) == (e.artist, e.title):
             return
         if not messagebox.askyesno(
-                "Rename song", f"Rename\n\n{e.name}\n\nto\n\n{new}\n\nThis renames the folder "
+                "Rename Song", f"Rename\n\n{e.name}\n\nto\n\n{new}\n\nThis renames the folder "
                 "and its files and updates the chart's Artist/Title.", icon="warning",
                 default="no", parent=self.root):
             return
         try:
             dst = library.rename_song(e.folder, artist, title)
         except Exception as err:
-            messagebox.showerror("Rename song", f"Couldn't rename: {err}", parent=self.root)
+            messagebox.showerror("Rename Song", f"Couldn't rename: {err}", parent=self.root)
             return
         self.status.config(text=f"Renamed to {new}")
         self.refresh_folder(e.folder, dst)
@@ -328,13 +329,13 @@ class InventoryTab:
         except OSError:
             n = 0
         if not messagebox.askyesno(
-                "Delete song", f"Send the folder\n\n{e.name}\n\nand its {n} file(s) to the "
+                "Delete Song", f"Send the folder\n\n{e.name}\n\nand its {n} file(s) to the "
                 "Recycle Bin?", icon="warning", default="no", parent=self.root):
             return
         try:
             library.send_to_trash(e.folder)
         except Exception as err:
-            messagebox.showerror("Delete song", str(err), parent=self.root)
+            messagebox.showerror("Delete Song", str(err), parent=self.root)
             return
         self.status.config(text=f"{e.name} moved to the Recycle Bin")
         self.refresh_folder(e.folder)
@@ -360,7 +361,7 @@ class InventoryTab:
             note = (f"Found online ({info['source']}). Check them, then Save."
                     if found else "Nothing found online" +
                     (f": {notes[0].strip()}" if notes else "") + ". You can type them in.")
-            got = ask_fields(self.root, f"Year and genre: {e.name}",
+            got = ask_fields(self.root, f"Year/Genre: {e.name}",
                              [("Year", info["year"] or e.year), ("Genre", info["genre"] or e.genre)],
                              note)
             if not got or (got[0] == e.year and got[1] == e.genre):
@@ -388,7 +389,7 @@ class InventoryTab:
             self.status.config(text="Every ticked song already has a year and genre.")
             return
         if not messagebox.askyesno(
-                "Fill year/genre", f"Look up the year and genre online for {len(todo)} "
+                "Fill Year/Genre", f"Look up the year and genre online for {len(todo)} "
                 "ticked song(s) and write the missing values into their UltraStar files (or MP3 tags "
                 "when there is no UltraStar file)?\n\nValues already there are kept.",
                 parent=self.root):
@@ -434,7 +435,7 @@ class InventoryTab:
             self.report_btn.state(["!disabled"])
             self.status.config(text=feedback.one_line(rep))
             if messagebox.askyesno(
-                    "Accuracy report", f"{feedback.one_line(rep)}.\n\nThe report is in\n{md}"
+                    "Accuracy Report", f"{feedback.one_line(rep)}.\n\nThe report is in\n{md}"
                     "\n\nOpen the report folder?", parent=self.root):
                 try:
                     library.open_folder(os.path.dirname(md))
@@ -465,7 +466,7 @@ class InventoryTab:
         if have:
             msg += (f"\n\n{len(have)} of them already have one; it will be REPLACED (a copy "
                     "is kept as .bak if there isn't one already).")
-        if not messagebox.askyesno("Generate UltraStar files", msg, icon="warning",
+        if not messagebox.askyesno("Generate UltraStar Files", msg, icon="warning",
                                    default="no", parent=self.root):
             return
         self.gen_queue, self.gen_total = list(todo), len(todo)
@@ -510,7 +511,7 @@ class InventoryTab:
         if len(todo) > 12:
             names += f"\n... and {len(todo) - 12} more"
         if not messagebox.askyesno(
-                "Delete songs", f"Send these {len(todo)} song folder(s) and all their files to "
+                "Delete Songs", f"Send these {len(todo)} song folder(s) and all their files to "
                 f"the Recycle Bin?\n\n{names}", icon="warning", default="no",
                 parent=self.root):
             return
@@ -524,7 +525,7 @@ class InventoryTab:
         self.status.config(text=f"Moved {len(todo) - len(failed)} song(s) to the Recycle Bin" +
                            (f"; {len(failed)} failed" if failed else ""))
         if failed:
-            messagebox.showerror("Delete songs", "\n".join(failed), parent=self.root)
+            messagebox.showerror("Delete Songs", "\n".join(failed), parent=self.root)
         self.rescan(quiet=True)
 
     def find_missing_covers(self):
@@ -536,7 +537,7 @@ class InventoryTab:
             self.status.config(text="Every ticked song already has a cover.")
             return
         if not messagebox.askyesno(
-                "Find covers", f"{len(todo)} of the ticked songs have no cover.\n\nSearch the "
+                "Find Covers", f"{len(todo)} of the ticked songs have no cover.\n\nSearch the "
                 "internet and save the best match for each?", parent=self.root):
             return
         self.covers_btn.state(["disabled"])
@@ -655,7 +656,7 @@ class CoverDialog:
         self.app, self.e, self.on_saved = app, entry, on_saved
         self.tk = tk
         self.win = win = tk.Toplevel(app.root)
-        win.title(f"Find cover: {entry.name}")
+        win.title(f"Find Cover: {entry.name}")
         win.transient(app.root)
         win.geometry("720x520")
         theme.dark_title_bar(win, theme.mode() == "dark")
@@ -760,7 +761,7 @@ class CoverDialog:
         e = self.e
         dst = os.path.join(e.folder, e.name + ".jpg")
         if os.path.exists(dst) and not messagebox.askyesno(
-                "Replace cover", f"Replace the existing {os.path.basename(dst)}?",
+                "Replace Cover", f"Replace the existing {os.path.basename(dst)}?",
                 icon="warning", default="no", parent=self.win):
             return
         c = self.cands[self.choice]

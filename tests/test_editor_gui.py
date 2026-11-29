@@ -63,7 +63,7 @@ def ppb(ed):
 
 
 def test_title_and_click_selects(ed):
-    assert ed.win.title().startswith("Chart Editor - c.txt")
+    assert ed.win.title().startswith("UltraStar File Editor - c.txt")
     ed.press(*mid(rect(ed, 1)))
     ed.release(*mid(rect(ed, 1)))
     assert ed.sel == {ed.doc.notes[1]["id"]}

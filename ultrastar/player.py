@@ -211,7 +211,7 @@ class SongPreview:
 
         self.win = tk.Toplevel(master) if master is not None else tk.Tk()
         title = self.doc.tag("ARTIST") + " - " + self.doc.tag("TITLE")
-        self.win.title("Song Preview - " + title.strip(" -"))
+        self.win.title("Preview Song - " + title.strip(" -"))
         self.win.geometry("1280x760")
         self.win.configure(bg="black")
         self.cv = tk.Canvas(self.win, bg="black", highlightthickness=0)
