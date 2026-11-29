@@ -35,6 +35,23 @@ def group_lines(notes):
     return out
 
 
+def mark_freestyle(notes, min_words=2):
+    """Lines made only of ad-libs (words Whisper heard that the lyrics don't
+    have: "Ah yeah, this is Black Clef", "One time", "Hey hey") become
+    freestyle notes (F): shown and sung along, but not scored, as people mark
+    them by hand (Killing Me Softly, Go West).  Filler for wordless singing
+    ("nah nah") is not an ad-lib.  A lone word ("A", "I'll", "woohoo!") is
+    left alone: in the hand-edited charts those were as often kept as sung
+    words the lyrics missed as deleted.  -> number of lines marked."""
+    k = 0
+    for ln in group_lines(notes):
+        if all(n.adlib for n in ln) and len(_words_of(ln)) >= min_words:
+            for n in ln:
+                n.kind = "F"
+            k += 1
+    return k
+
+
 def mark_golden(notes, target=0.07, title=""):
     """Golden notes the way hand-made charts use them: a few phrase-ending
     runs (usually the last 1-3 words of a line) on the hard or memorable bits,

@@ -193,3 +193,45 @@ def test_guess_artist_title(tmp_path):
     h = tmp_path / "song.mp3"
     h.write_bytes(b"")
     assert metadata.guess_artist_title(str(h), {}) == ("Unknown", "song")
+
+
+def _line(texts, line, t0, adlib, kind=":"):
+    out = []
+    for i, tx in enumerate(texts):
+        out.append(Note(t0 + i, t0 + i + 0.8, 5, (" " if i else "") + tx, line,
+                        kind=kind, adlib=adlib))
+    return out
+
+
+def test_mark_freestyle_only_lines_of_several_adlib_words():
+    lyric = _line(["Strumming", "my", "pain"], 0, 0.0, False)
+    rap = _line(["this", "is", "black", "clef"], 1, 10.0, True)       # Wyclef's intro
+    lone = _line(["woohoo!"], 2, 20.0, True)                           # kept as often as not
+    mixed = _line(["Killing", "me"], 3, 30.0, False) + _line(["yeah"], 3, 32.0, True)
+    notes = lyric + rap + lone + mixed
+    assert ch.mark_freestyle(notes) == 1
+    assert [n.kind for n in rap] == ["F"] * 4
+    assert all(n.kind == ":" for n in lyric + lone + mixed)
+
+
+def test_build_notes_marks_heard_extras_as_adlibs_but_not_filler():
+    times = np.arange(0, 6, 0.01)
+    midi = np.full(len(times), 60.0)
+    voiced = np.ones(len(times), dtype=bool)
+    from ultrastar.core import Word
+    words = [Word("Hi", 0.5, 1.0, line=0), Word("yeah", 2.0, 2.5, line=0.5, extra=True),
+             Word("nah", 4.0, 4.5, line=1, extra=True, fill=True)]
+    notes = nt.build_notes(words, times, midi, voiced, "en", 0)
+    assert [n.adlib for n in notes] == [False, True, False]
+
+
+def test_golden_notes_skip_freestyle():
+    notes = []
+    for li in range(12):
+        notes += _line(["la", "la", "la"], li, li * 4.0, li % 2 == 1)
+    for k, n in enumerate(notes):
+        n.b0, n.b1 = 4 * k, 4 * k + 3
+    ch.mark_freestyle(notes)
+    ch.mark_golden(notes, target=0.3)
+    assert not any(n.kind == "*" for n in notes if n.adlib)
+    assert all(n.kind == "F" for n in notes if n.adlib)

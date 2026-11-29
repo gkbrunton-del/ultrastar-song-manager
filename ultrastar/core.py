@@ -25,7 +25,8 @@ class Word:
     line: float = -1
     seg_end: bool = False
     prob: float = 1.0
-    extra: bool = False
+    extra: bool = False     # sung but not in the lyrics (Whisper heard it)
+    fill: bool = False      # added for wordless singing (fill.py), not heard as words
 
 
 @dataclass
@@ -39,6 +40,7 @@ class Note:
     b0: int = 0
     b1: int = 0
     pf: object = None   # un-rounded pitch (for key snapping)
+    adlib: bool = False  # from a word Whisper heard that the lyrics don't have
 
 
 @dataclass
@@ -59,6 +61,7 @@ class Options:
     bpm: float = 0.0           # 0 = auto
     fetch_lyrics: bool = True  # look up lyrics online if no lyrics file given
     include_extras: bool = True  # keep sung words missing from the lyrics (ad-libs)
+    freestyle_adlibs: bool = True  # lines of only ad-libs -> freestyle (not scored)
     use_synced: bool = True      # use time-synced (LRC) lyrics when available
     snap_key: bool = True        # snap notes to the detected musical key
     force_align: bool = True     # re-time lyric words with wav2vec2 forced

@@ -211,7 +211,7 @@ def filler_words(regions, voiced, act, text="nah", line_gap=0.8, min_note=0.2,
                 line += 1
                 first = True
             words.append(Word(text_r.capitalize() if first else text_r.lower(), t0, t1,
-                              line=line, prob=0.0, extra=True))
+                              line=line, prob=0.0, extra=True, fill=True))
             first, prev_end = False, t1
         line += 1
     return words

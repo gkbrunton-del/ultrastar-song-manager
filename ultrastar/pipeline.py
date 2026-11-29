@@ -19,7 +19,7 @@ import numpy as np
 
 from .align import active_frac, align_lyrics, assign_lines
 from .audio import activity_mask, estimate_bpm, frame_rms, separate_vocals
-from .chart import mark_golden, tidy_lines, write_txt
+from .chart import mark_freestyle, mark_golden, tidy_lines, write_txt
 from .core import LANGS, SR
 from .fill import (choose_vocable, filler_words, find_wordless_singing, fold_filler_pitches,
                    lyric_vocables)
@@ -259,6 +259,10 @@ def generate(opts, log=print):
                     log("  key not clear enough - pitches left as measured")
         nlines = tidy_lines(notes, max_words=opts.max_line_words)
         log(f"{nlines} lyric lines (max {opts.max_line_words} words each)")
+        if opts.freestyle_adlibs and lyric_lines:
+            k = mark_freestyle(notes)
+            if k:
+                log(f"  {k} ad-lib lines (words not in the lyrics) made freestyle")
         gap_s = notes[0].t0
         quantize(notes, gap_s, bpm)
         if opts.golden:

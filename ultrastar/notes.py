@@ -168,7 +168,8 @@ def build_notes(words, times, midi, voiced, lang, octave_shift, melisma_min=0.9,
             else:
                 segs = [frames] if frames else []
             if not segs:
-                notes.append(Note(t0, t1, None, lead + syl, w.line))
+                notes.append(Note(t0, t1, None, lead + syl, w.line,
+                                  adlib=w.extra and not w.fill))
                 continue
             bounds = [t0]
             for a, b in zip(segs, segs[1:]):
@@ -177,7 +178,8 @@ def build_notes(words, times, midi, voiced, lang, octave_shift, melisma_min=0.9,
             for k, seg in enumerate(segs):
                 pf = seg_pitch(seg) - PITCH_BASE + 12 * octave_shift
                 notes.append(Note(bounds[k], bounds[k + 1], int(round(pf)),
-                                  (lead + syl) if k == 0 else "~", w.line, pf=pf))
+                                  (lead + syl) if k == 0 else "~", w.line, pf=pf,
+                                  adlib=w.extra and not w.fill))
     # fill unpitched notes
     last = None
     for n in notes:

@@ -202,3 +202,11 @@ def test_cli_no_force_align(monkeypatch):
     run_main(monkeypatch, "song.mp3", "--no-force-align")
     run_main(monkeypatch, "song.mp3")
     assert [o.force_align for o in seen] == [False, True]
+
+
+def test_cli_no_freestyle_adlibs(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "generate", lambda o, log=print: seen.append(o) or "x.txt")
+    run_main(monkeypatch, "song.mp3", "--no-freestyle-adlibs")
+    run_main(monkeypatch, "song.mp3")
+    assert [o.freestyle_adlibs for o in seen] == [False, True]
