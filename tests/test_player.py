@@ -81,6 +81,8 @@ def test_window_runs_without_audio_or_video(tmp_path):
         texts = [w.cv.itemcget(i, "text") for i in w.cv.find_withtag("ov")
                  if w.cv.type(i) == "text"]
         assert "Hel" in texts and "world" in texts          # current + next line
+        assert "0:01" in texts                              # time so far, left of the bar
+        assert any(t.startswith("-") for t in texts)        # time left, on the right
         assert len([i for i in w.cv.find_withtag("ov") if w.cv.type(i) == "polygon"]) >= 2
         w.close()
         root.update()

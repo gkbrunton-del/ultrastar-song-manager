@@ -450,8 +450,10 @@ class SongPreview:
     def draw_progress(self, t, W, H):
         z = self.bar_zone(H)
         y = H - z / 2
-        x0, x1 = W * 0.04, W * 0.90
+        x0, x1 = W * 0.075, W * 0.90
         cv = self.cv
+        cv.create_text(W * 0.015, y, anchor="w", text=fmt_clock(t),      # time so far
+                       fill="#e0e0e0", font=self.f_small, tags="ov")
         cv.create_rectangle(x0, y - 3, x1, y + 3, fill="#3a3a48", outline="", tags="ov")
         for ln in self.lines:                       # where the singing is
             a = x0 + ln[0]["start"] / self.end * (x1 - x0)
