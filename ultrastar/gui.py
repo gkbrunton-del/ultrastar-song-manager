@@ -155,7 +155,7 @@ def build_editor(parent, root, app):
         lbl.grid(row=r % 4, column=(r // 4) * 2, sticky="w", padx=(0 if r < 4 else 14, 10),
                  pady=2)
         w = make(set_f)
-        w.grid(row=r % 4, column=(r // 4) * 2 + 1, sticky="w", pady=2)
+        w.grid(row=r % 4, column=(r // 4) * 2 + 1, sticky="we", pady=2)   # equal widths
         for x in (lbl, w):
             Tooltip(x, tip)
     opts_f = ttk.LabelFrame(mid, text=" Options ", style="Card.TLabelframe",
@@ -199,7 +199,7 @@ def build_editor(parent, root, app):
              "later when the words were\nplaced too early. Turn off if lines now "
              "start late."),
             ("Learn from my edits", learnv,
-             "Uses what you corrected in the Chart Editor: line starts/ends you keep "
+             "Uses what you corrected in the UltraStar File Editor: line starts/ends you keep "
              "moving, how many golden\nnotes you like, and for a song you edited before, "
              "its offset and octave. Needs a few edited songs."))):
         cb = ttk.Checkbutton(opts_f, text=text, variable=var)
@@ -221,6 +221,8 @@ def build_editor(parent, root, app):
                                        ("status", "Status", 260, True)):
         qtree.heading(key, text=title)
         qtree.column(key, width=width, stretch=stretch, anchor="e" if key == "n" else "w")
+    from .widgets import align_headings
+    align_headings(qtree)
     q_sb = ttk.Scrollbar(q_f, orient="vertical", command=qtree.yview)
     qtree.configure(yscrollcommand=q_sb.set)
     qtree.grid(row=0, column=0, rowspan=3, sticky="nsew")

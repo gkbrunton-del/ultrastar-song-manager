@@ -56,7 +56,7 @@ COLUMNS = [Column("sel", "", 36, kind="select"),
            Column("conf", "Confidence", 92, kind="score")]
 HEAD_TIPS = {"conf": "How far to trust a generated chart, 0-100: about the agreement with "
                      "a hand-made chart to expect.\nGreen 80+ likely fine, gold 65-79, red under "
-                     "65: check it in the Chart Editor.\nBlank: not made by this generator. "
+                     "65: check it in the UltraStar File Editor.\nBlank: not made by this generator. "
                      "Hover a number for the reasons."}
 
 
@@ -669,7 +669,7 @@ class InventoryTab:
             f"Download again from YouTube:\n\n{lines}\n\nReplaced files go to the Recycle " \
             "Bin. With 'Generate UltraStar File after downloading' ticked on the Song " \
             "Downloads tab, songs that get new music are charted again (old chart kept " \
-            "as .bak)."
+            "in Backups...)."
         if not messagebox.askyesno("Repair Songs", msg, icon="warning", default="no",
                                    parent=self.root):
             return
@@ -1001,7 +1001,7 @@ class BackupDialog:
         ttk.Label(f, text=("Copies of the chart made before it was overwritten, newest "
                            "first." if self.items else
                            "No backups yet: one is made each time the chart is "
-                           "overwritten (Generate, Chart Editor save, header changes)."),
+                           "overwritten (Generate, saving in the UltraStar File Editor, header changes)."),
                   style="Sub.TLabel", wraplength=560, justify="left").pack(anchor="w")
         self.tree = ttk.Treeview(f, columns=("when", "why"), show="headings", height=10,
                                  selectmode="browse")
@@ -1009,6 +1009,8 @@ class BackupDialog:
         self.tree.heading("why", text="Made")
         self.tree.column("when", width=180, stretch=False)
         self.tree.column("why", width=360)
+        from .widgets import align_headings
+        align_headings(self.tree)
         self.tree.pack(fill="both", expand=True, pady=10)
         for i, it in enumerate(self.items):
             when = backups.describe(dict(it, reason="")) if it["time"] else ""
@@ -1025,7 +1027,7 @@ class BackupDialog:
         self.restore_btn = ttk.Button(bottom, text="Restore", style="Accent.TButton",
                                       command=self.restore, state="disabled")
         self.restore_btn.pack(side="right", padx=(0, 8))
-        self.view_btn = ttk.Button(bottom, text="Open in Chart Editor", command=self.view,
+        self.view_btn = ttk.Button(bottom, text="Open in UltraStar File Editor", command=self.view,
                                    state="disabled")
         self.view_btn.pack(side="right", padx=(0, 8))
         win.bind("<Escape>", lambda ev: win.destroy())
@@ -1110,6 +1112,8 @@ class HealthDialog:
                                   ("problem", "Problem", 440, True), ("fix", "Fix", 90, False)):
             self.tree.heading(key, text=title)
             self.tree.column(key, width=w, stretch=st)
+        from .widgets import align_headings
+        align_headings(self.tree)
         sb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
@@ -1125,7 +1129,7 @@ class HealthDialog:
         ttk.Button(bottom, text="Close", command=win.destroy).pack(side="right")
         self.fix_btn = ttk.Button(bottom, text="Fix", style="Accent.TButton", command=self.fix)
         self.fix_btn.pack(side="right", padx=(0, 8))
-        self.edit_btn = ttk.Button(bottom, text="Open in Chart Editor", command=self.edit)
+        self.edit_btn = ttk.Button(bottom, text="Open in UltraStar File Editor", command=self.edit)
         self.edit_btn.pack(side="right", padx=(0, 8))
         self.tick_btn = ttk.Button(bottom, text="Select These Songs", command=self.tick)
         self.tick_btn.pack(side="right", padx=(0, 8))

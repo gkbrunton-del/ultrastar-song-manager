@@ -49,7 +49,7 @@ def main():
     ap.add_argument("--no-force-align", action="store_true",
                     help="keep Whisper's word times (skip the wav2vec2 forced alignment)")
     ap.add_argument("--no-learn", action="store_true",
-                    help="don't use what Chart Editor edits of earlier charts taught")
+                    help="don't use what edits in the UltraStar File Editor taught")
     ap.add_argument("--no-fill", action="store_true",
                     help="don't fill wordless sung passages (needs vocal isolation anyway)")
     ap.add_argument("--preview", "--edit", dest="preview", metavar="FILE", nargs="?",

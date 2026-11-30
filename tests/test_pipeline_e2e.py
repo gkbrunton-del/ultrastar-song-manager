@@ -205,6 +205,9 @@ def test_demucs_vocals_and_pitch_are_cached_and_wordless_singing_filled(song, mo
     # second run: nothing recomputed
     run(song, use_demucs=True)
     assert song["calls"]["demucs"] == 1 and song["calls"]["pitch"] == 1
+    assert song["calls"]["asr"] == 1                  # Whisper's words kept too
+    run(song, use_demucs=True, model="small")         # another model: heard again
+    assert song["calls"]["asr"] == 2
     # --fill-text "" turns filling off
     txt3, _ = run(song, use_demucs=True, fill_text="")
     assert "nah" not in [w["txt"] for w in sung_words(txt3)]

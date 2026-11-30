@@ -134,7 +134,7 @@ def check_song(e):
         if e.confidence is not None and e.confidence < LOW_CONFIDENCE \
                 and "edited since" not in e.confidence_note:
             add("info", f"low confidence ({e.confidence}) and never edited: worth a look in "
-                        "the Chart Editor")
+                        "the UltraStar File Editor")
     try:
         left = [f for f in os.listdir(e.folder) if f.endswith((".tmp", ".restore", ".part"))]
     except OSError:
@@ -164,13 +164,15 @@ def duplicates(entries):
 
 def check_library(entries, progress=None):
     """{folder: [Problem]} for songs with problems, worst first in each."""
+    from concurrent.futures import ThreadPoolExecutor
     report = {}
-    for i, e in enumerate(entries):
-        if progress and i % 25 == 0:
-            progress(i, len(entries))
-        ps = check_song(e)
-        if ps:
-            report[e.folder] = ps
+    # mostly waiting on the disk (chart text, mp3 headers): a few threads at once
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for i, (e, ps) in enumerate(zip(entries, pool.map(check_song, entries))):
+            if progress and i % 25 == 0:
+                progress(i, len(entries))
+            if ps:
+                report[e.folder] = ps
     for p in duplicates(entries):
         report.setdefault(p.folder, []).append(p)
     for ps in report.values():

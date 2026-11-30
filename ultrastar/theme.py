@@ -114,6 +114,9 @@ def apply(root, new_mode=None):
     style.configure("Sub.TLabel", foreground=p["muted"])
     style.configure("Status.TLabel", foreground=p["muted"])
     style.configure("Card.TLabelframe.Label", font=(FONT, 10, "bold"))
+    # column titles padded like the cells (widgets.align_headings puts them left)
+    style.configure("Treeview.Heading", padding=(8, 3), font=(FONT, 10, "bold"))
+    style.configure("Treeview", rowheight=26)          # as the Inventory table
     _state["sv"] = sv
     dark_title_bar(root, m == "dark")
     return p

@@ -170,6 +170,8 @@ class SearchTab:
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, stretch=key in ("title", "video"),
                              anchor="e" if key in ("rank", "length") else "w")
+        from .widgets import align_headings
+        align_headings(self.tree)
         sb = ttk.Scrollbar(lf, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
@@ -620,6 +622,8 @@ class VideoChooser:
         for key, title, width in cols:
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, stretch=key in ("title", "why"))
+        from .widgets import align_headings
+        align_headings(self.tree)
         self.tree.pack(fill="both", expand=True)
         for i, c in enumerate(r["cands"]):
             self.tree.insert("", "end", iid=str(i), values=(

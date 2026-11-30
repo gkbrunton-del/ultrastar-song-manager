@@ -76,7 +76,7 @@ def test_editor_save_makes_dated_backup(tmp_path):
     doc.move([doc.notes[0]["id"]], dbeat=1)
     doc.save()
     [it] = backups.list_backups(p)
-    assert it["reason"] == "before Chart Editor save"
+    assert it["reason"] == "before saving in the UltraStar File Editor"
     assert open(it["file"], encoding="utf-8").read() == CHART
 
 

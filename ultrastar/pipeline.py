@@ -33,6 +33,7 @@ from .transcribe import transcribe, transcribe_clips
 
 
 PITCH_CACHE_VERSION = 1        # bump when track_pitch changes its output
+ASR_CACHE_VERSION = 1          # bump when transcribe changes its output
 
 
 def vocals_cache_path(mp3, out_dir):
@@ -52,6 +53,43 @@ def save_vocals_cache(src, dst, log):
         os.replace(dst + ".part", dst)
     except Exception as e:                       # a cache is optional
         log(f"  (couldn't keep the separated vocals for next time: {e})")
+
+
+def asr_cache_path(pitch_cache, opts, prompt):
+    """Whisper's words for these vocals, model, language and lyric prompt."""
+    import hashlib
+    key = hashlib.sha1(f"{opts.model}|{opts.language}|{prompt or ''}".encode("utf-8"))
+    base = pitch_cache[:-len(f".pitch{PITCH_CACHE_VERSION}.npz")]
+    return f"{base}.asr{ASR_CACHE_VERSION}-{key.hexdigest()[:12]}.json"
+
+
+def cached_transcribe(vocals, opts, log, prompt, pitch_cache):
+    """transcribe(), kept next to the cached vocals: a re-run of the same song
+    with the same model, language and lyrics (to try other note or line
+    settings) skips Whisper, the slowest step after Demucs.  Only with
+    isolated vocals (pitch_cache set), like the pitch cache."""
+    import json
+    from dataclasses import asdict
+
+    from .core import Word
+    path = asr_cache_path(pitch_cache, opts, prompt) if pitch_cache else None
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                words = [Word(**w) for w in json.load(f)]
+            log(f"Using Whisper's words from an earlier run ({len(words)} words)")
+            return words
+        except (OSError, ValueError, TypeError):
+            pass
+    words = transcribe(vocals, opts, log, prompt)
+    if path and words:
+        try:
+            with open(path + ".part", "w", encoding="utf-8") as f:
+                json.dump([asdict(w) for w in words], f)
+            os.replace(path + ".part", path)
+        except OSError:
+            pass
+    return words
 
 
 def add_year_genre(meta, opts, log):
@@ -341,7 +379,7 @@ def generate(opts, log=print):
             if fetched:
                 lyric_lines, windows, raw_lyrics = fetched_lines(fetched, opts, log)
         prompt = " ".join(" ".join(l) for l in lyric_lines)[:400] if lyric_lines else None
-        asr = transcribe(vocals, opts, log, prompt)
+        asr = cached_transcribe(vocals, opts, log, prompt, pitch_cache)
         if not asr:
             raise RuntimeError("No speech/singing detected by Whisper.")
         if fetched and len(fetched.get("others") or []) > 0:
