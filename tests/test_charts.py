@@ -183,6 +183,8 @@ def test_music_search_sends_every_list_to_its_source(monkeypatch):
                  "lastfm_chart", "listenbrainz_artist", "karafun"):
         monkeypatch.setattr(charts, name,
                             lambda *a, _n=name, **k: calls.append(_n) or list(ROWS))
+    monkeypatch.setattr(search_tab, "usdb_rows",          # USDB: test_usdb.py
+                        lambda *a, **k: calls.append("usdb") or list(ROWS))
     for _label, key, _needs in search_tab.SOURCES:
         assert len(search_tab.fetch_rows(key, "x", 2, "K")) == 2
     assert len(calls) == len(search_tab.SOURCES)

@@ -47,6 +47,15 @@ class DownloadsTab:
         ttk.Checkbutton(add, text="Generate UltraStar File after downloading "
                         "(uses the UltraStar Generator tab's settings)",
                         variable=self.gen).grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.use_usdb = tk.BooleanVar(value=True)
+        usdb_cb = ttk.Checkbutton(add, text="Use the USDB chart when USDB has the song "
+                                  "(needs your USDB login)", variable=self.use_usdb)
+        usdb_cb.grid(row=3, column=0, sticky="w", pady=(4, 0))
+        from .widgets import Tooltip
+        Tooltip(usdb_cb, "Looks the song up on usdb.animux.de with your own login (Music "
+                         "Search > USDB login...).\nWhen it is there, its hand-made chart is "
+                         "used and the video it was timed to is downloaded;\notherwise the "
+                         "UltraStar file is generated as before.")
 
         qf = ttk.LabelFrame(f, text=" Queue ", style="Card.TLabelframe", padding=6)
         qf.pack(fill="both", expand=True, pady=(10, 0))
@@ -273,7 +282,7 @@ class DownloadsTab:
             self.update_buttons()
         self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
 
-    def add_entry(self, e, artist=None, title=None, year="", genre=""):
+    def add_entry(self, e, artist=None, title=None, year="", genre="", usdb_id=None):
         """Queue one video ({"url", "title", "uploader"}). -> 1 if added.
         artist/title name the song (Music Search knows them); else they are
         guessed from the video's title.  Year/genre not given are looked up
@@ -285,7 +294,8 @@ class DownloadsTab:
                                                           e.get("uploader", ""))
         it = {"key": self.next_key, "url": e["url"], "artist": artist, "title": title,
               "year": str(year or ""), "genre": genre or "",
-              "video_title": e.get("title", ""), "state": "waiting", "status": "Waiting"}
+              "video_title": e.get("title", ""), "state": "waiting", "status": "Waiting",
+              "usdb_id": usdb_id}
         self.next_key += 1
         self.items.append(it)
         self.check_exists(it)
@@ -424,7 +434,8 @@ class DownloadsTab:
         job = {"url": it["url"], "artist": it["artist"], "title": it["title"],
                "year": it.get("year", ""), "genre": it.get("genre", ""),
                "library": self.app.library(), "key": it["key"],
-               "generate": self.gen.get(), "opts": opts}
+               "generate": self.gen.get(), "opts": opts,
+               "use_usdb": self.use_usdb.get(), "usdb_id": it.get("usdb_id")}
         if it.get("repair"):
             job.update(url="", repair=it["repair"], need=it["need"])
         self.job.start(job)

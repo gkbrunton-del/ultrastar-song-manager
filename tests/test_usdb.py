@@ -1,0 +1,214 @@
+"""USDB (sources/usdb.py), the saved login (credentials.py), USDB in Music
+Search and in Downloads.  Offline: the site is replaced by a fake opener."""
+import io
+import os
+import urllib.parse
+
+import pytest
+
+from ultrastar import batch, credentials, pipeline, search_tab
+from ultrastar.core import Options
+from ultrastar.sources import usdb
+
+ROW = ('<tr class="list_tr1" data-songid="{id}" data-lastchange="1700000000">\n'
+       '<td></td><td onclick="x"><img src="data/cover/{id}.jpg" width="40"></td>'
+       '<td onclick="show_detail({id})">{artist}</td>\n'
+       '<td onclick="show_detail({id})"><a href="?link=detail&id={id}">{title}</a></td>\n'
+       '<td>Pop</td>\n<td>{year}</td>\n<td>{edition}</td>\n<td>Yes</td>\n<td>English</td>\n'
+       '<td>someone</td>\n<td><img src="images/star.png"><img src="images/star.png">'
+       '<img src="images/half_star.png"></td>\n<td>{views}</td>\n</tr>\n')
+
+
+def rows(*songs):
+    return "<table>" + "".join(ROW.format(**s) for s in songs) + "</table>"
+
+
+SONGS = [dict(id=12, artist="Oasis", title="Wonderwall", year="1995", edition="", views=900),
+         dict(id=34, artist="Oasis", title="Don&#039;t Look Back in Anger", year="1996",
+              edition="SingStar", views=40)]
+CHART = ("#TITLE:Wonderwall\n#ARTIST:Oasis\n#MP3:Oasis - Wonderwall.mp3\n"
+         "#VIDEO:v=6hzrDeceEKc,co=cover.jpg\n#VIDEOGAP:1.5\n#BPM:174\n#GAP:900\n"
+         ": 0 4 5 To\nE\n")
+TXT_PAGE = "<html><form><textarea name='txt'>" + CHART.replace("'", "&#039;") + \
+    "</textarea></form></html>"
+
+
+class FakeSite:
+    """Answers like usdb.animux.de: sign-in, list, gettxt, detail."""
+
+    def __init__(self, password="pw", expire_after=None):
+        self.password, self.calls, self.signed = password, [], False
+        self.expire_after = expire_after
+
+    def open(self, req, timeout=None):
+        q = urllib.parse.urlparse(req.full_url).query
+        params = dict(urllib.parse.parse_qsl(q))
+        data = dict(urllib.parse.parse_qsl((req.data or b"").decode()))
+        self.calls.append((params.get("link", ""), data))
+        if not params and "login" in data:
+            self.signed = data.get("pass") == self.password
+            page = "Welcome" if self.signed else "Login or Password invalid, please try again."
+        elif not self.signed:
+            page = "You are not logged in. Login to use this function."
+        elif params.get("link") == "list":
+            page = rows(*[s for s in SONGS
+                          if data.get("interpret", "").lower() in s["artist"].lower()
+                          and data.get("title", "").lower() in s["title"].lower()])
+        elif params.get("link") == "gettxt":
+            page = TXT_PAGE
+        else:
+            page = "<p>Comment: https://youtu.be/abcdefghijk great</p>"
+        if self.expire_after is not None and len(self.calls) >= self.expire_after:
+            self.signed, self.expire_after = False, None      # the session runs out
+        return io.BytesIO(page.encode("utf-8"))
+
+
+def client(site, login=("me", "pw")):
+    return usdb.Client(login, opener=site, sleep=lambda s: None)
+
+
+def test_parse_list_reads_the_columns():
+    got = usdb.parse_list(rows(*SONGS))
+    assert [(r["id"], r["artist"], r["title"]) for r in got] == [
+        (12, "Oasis", "Wonderwall"), (34, "Oasis", "Don't Look Back in Anger")]
+    r = got[0]
+    assert (r["year"], r["genre"], r["golden"], r["language"], r["rating"], r["views"]) == \
+        ("1995", "Pop", True, "English", 2.5, 900)
+    assert got[1]["edition"] == "SingStar"
+
+
+def test_chart_text_meta_tags_and_video():
+    text = usdb.parse_txt(TXT_PAGE)
+    assert text == CHART
+    assert usdb.meta_tags(text) == {"v": "6hzrDeceEKc", "co": "cover.jpg"}
+    assert usdb.video_url(text) == "https://www.youtube.com/watch?v=6hzrDeceEKc"
+    assert usdb.video_url("#VIDEO:a=https://youtu.be/abcdefghijk\n") == \
+        "https://www.youtube.com/watch?v=abcdefghijk"
+    assert usdb.video_url("#VIDEO:song.mp4\n", "see https://www.youtube.com/watch?v=zzzzzzzzzzz") \
+        == "https://www.youtube.com/watch?v=zzzzzzzzzzz"
+    assert usdb.video_url("#VIDEO:song.mp4\n") is None
+    with pytest.raises(usdb.UsdbError):
+        usdb.parse_txt("<html>nothing</html>")
+
+
+def test_local_chart_points_at_our_files():
+    out = usdb.local_chart(CHART, "A - T.mp3", "A - T.mp4", "A - T.jpg", own_video=True)
+    head = [ln for ln in out.splitlines() if ln.startswith("#")]
+    assert "#MP3:A - T.mp3" in head and "#VIDEO:A - T.mp4" in head
+    assert "#COVER:A - T.jpg" in head and "#VIDEOGAP:1.5" in head
+    assert ": 0 4 5 To" in out and out.endswith("E\n")
+    other = usdb.local_chart(CHART, "A - T.mp3", "A - T.mp4", "", own_video=False)
+    assert "#VIDEOGAP:0" in other and "#COVER" not in other
+
+
+def test_client_signs_in_searches_and_fetches():
+    site = FakeSite()
+    c = client(site)
+    assert [r["id"] for r in c.search(artist="oasis")] == [12, 34]
+    assert site.calls[0] == ("", {"user": "me", "pass": "pw", "login": "Login"})
+    assert c.chart(12) == CHART
+    assert site.calls[-1] == ("gettxt", {"wd": "1"})
+    assert c.find("Oasis", "Wonderwall (Remastered)")["id"] == 12
+    assert c.find("Blur", "Wonderwall") is None
+
+
+def test_client_signs_in_again_when_the_session_runs_out():
+    site = FakeSite(expire_after=2)
+    c = client(site)
+    c.search(artist="oasis")
+    assert c.chart(12) == CHART
+    assert [k for k, _ in site.calls].count("") == 2           # signed in twice
+
+
+def test_refused_or_missing_login():
+    with pytest.raises(usdb.UsdbLoginError):
+        client(FakeSite(), ("me", "wrong")).search(artist="x")
+    with pytest.raises(usdb.UsdbLoginError):
+        client(FakeSite(), lambda: None).search(artist="x")
+
+
+def test_requests_are_spaced_out():
+    waits = []
+    usdb._last[0] = 0.0
+    c = usdb.Client(("me", "pw"), opener=FakeSite(), sleep=waits.append)
+    c.search(artist="oasis")
+    assert waits and all(0 < w <= usdb.REQUEST_GAP_S for w in waits)
+
+
+def test_saved_login_round_trip_and_forget():
+    assert credentials.load_login("usdb") is None
+    credentials.save_login("usdb", "me", "s3cret!")
+    assert credentials.load_login("usdb") == ("me", "s3cret!")
+    from ultrastar import settings
+    stored = settings.get("usdb_login")
+    assert "s3cret" not in str(stored)
+    if credentials.protected():
+        assert stored["password"].startswith("dpapi:")
+    credentials.save_login("usdb", "", "")
+    assert credentials.load_login("usdb") is None
+
+
+def test_music_search_usdb_rows():
+    c = client(FakeSite())
+    got = search_tab.usdb_rows("oasis", 10, client=c)
+    assert [(r["rank"], r["title"], r["usdb_id"]) for r in got] == [
+        (1, "Wonderwall", 12), (2, "Don't Look Back in Anger", 34)]
+    assert got[0]["source"] == "USDB" and "rating 2.5" in got[0]["usdb_note"]
+    assert [r["usdb_id"] for r in search_tab.usdb_rows("Oasis - Wonder", 10, client=c)] == [12]
+
+
+def _fake_sources(monkeypatch, urls):
+    def download(url, stem, progress, ffmpeg):
+        urls.append(url)
+        p = stem + ".mp4"
+        open(p, "wb").write(b"video")
+        return p, {"vcodec": "avc1", "thumbnail": ""}
+    monkeypatch.setattr(batch.audio_extract, "find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(batch.video, "download", download)
+    monkeypatch.setattr(batch.audio_extract, "extract_mp3",
+                        lambda v, dst, a, t, ffmpeg: (open(dst, "wb").write(b"m"), dst)[1])
+    monkeypatch.setattr(batch.audio_extract, "silent_video",
+                        lambda v, dst, c, ffmpeg: (open(dst, "wb").write(b"s"), dst)[1])
+    monkeypatch.setattr(batch.cover, "auto_cover",
+                        lambda a, t, dst, fb, log: (open(dst, "wb").write(b"j"), (dst, "x"))[1])
+
+
+def test_download_uses_the_usdb_chart_and_its_video(tmp_path, monkeypatch):
+    from ultrastar.sources import usdb as usdb_mod
+    site = FakeSite()
+    real = usdb.Client
+    monkeypatch.setattr(usdb_mod, "Client",
+                        lambda login, **k: real(login, opener=site, sleep=lambda s: None))
+    credentials.save_login("usdb", "me", "pw")
+    urls, logs = [], []
+    _fake_sources(monkeypatch, urls)
+    monkeypatch.setattr(pipeline, "generate", lambda o, log: pytest.fail("must not generate"))
+    item = {"url": "https://www.youtube.com/watch?v=otherother1", "artist": "Oasis",
+            "title": "Wonderwall", "library": str(tmp_path), "key": 1, "generate": True,
+            "opts": Options(mp3=""), "use_usdb": True}
+    res = batch.process_item(item, logs.append)
+    assert urls == ["https://www.youtube.com/watch?v=6hzrDeceEKc"]     # the chart's video
+    text = open(res, encoding="utf-8").read()
+    assert "#MP3:Oasis - Wonderwall.mp3" in text and "#VIDEO:Oasis - Wonderwall.mp4" in text
+    assert "#VIDEOGAP:1.5" in text
+    assert any("found on USDB: song 12" in m for m in logs)
+
+
+def test_download_generates_when_not_on_usdb_or_no_login(tmp_path, monkeypatch):
+    from ultrastar.sources import usdb as usdb_mod
+    site = FakeSite()
+    real = usdb.Client
+    monkeypatch.setattr(usdb_mod, "Client",
+                        lambda login, **k: real(login, opener=site, sleep=lambda s: None))
+    urls, logs, gen = [], [], []
+    _fake_sources(monkeypatch, urls)
+    monkeypatch.setattr(pipeline, "generate",
+                        lambda o, log: gen.append(o) or os.path.join(o.out_dir, "x.txt"))
+    base = {"url": "https://youtu.be/aaaaaaaaaaa", "library": str(tmp_path),
+            "generate": True, "opts": Options(mp3=""), "use_usdb": True}
+    batch.process_item(dict(base, artist="Blur", title="Song 2", key=1), logs.append)
+    assert len(gen) == 1 and site.calls == []                  # no login saved: no USDB
+    credentials.save_login("usdb", "me", "pw")
+    batch.process_item(dict(base, artist="Pulp", title="Common People", key=2), logs.append)
+    assert len(gen) == 2 and any("not on USDB" in m for m in logs)
+    assert urls == ["https://youtu.be/aaaaaaaaaaa"] * 2

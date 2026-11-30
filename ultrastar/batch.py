@@ -84,6 +84,43 @@ def work_dir(library, key):
     return os.path.join(library, ".work", f"download_{key}")
 
 
+def usdb_chart(item, log, client=None):
+    """The USDB chart to use for this download, if USDB has the song:
+    item["usdb_id"] (picked in Music Search), else a search by artist and
+    title when item["use_usdb"] is on and a USDB login is saved.
+    -> dict(id, text, video) or None (not there, no login, or USDB failed:
+    the song is then generated as before)."""
+    if not (item.get("usdb_id") or item.get("use_usdb")):
+        return None
+    try:
+        from .credentials import load_login
+        from .sources import usdb
+        if client is None:
+            if not load_login("usdb"):
+                if item.get("usdb_id"):
+                    log("  (no USDB login saved: generating instead; Music Search > "
+                        "USDB login...)")
+                return None
+            client = usdb.Client(lambda: load_login("usdb"))
+        song_id = item.get("usdb_id")
+        if not song_id:
+            hit = client.find(item["artist"], item["title"])
+            if not hit:
+                log("  not on USDB: generating the UltraStar file")
+                return None
+            song_id = hit["id"]
+            log(f"  found on USDB: song {song_id} ({hit['artist']} - {hit['title']}, "
+                f"rating {hit['rating']:g}, {hit['views']} views)")
+        text = client.chart(song_id)
+        vurl = usdb.video_url(text)
+        if not vurl:                      # older charts name the video in a comment
+            vurl = usdb.video_url("", client.details(song_id))
+        return {"id": int(song_id), "text": text, "video": vurl}
+    except Exception as e:                       # USDB is optional: never stop a download
+        log(f"  (USDB chart not used: {e})")
+        return None
+
+
 def process_item(item, log=print):
     """item: dict(url, artist, title, year, genre, library, key, generate, opts).
     Year/genre (from Music Search, else looked up online) go into the MP3's
@@ -105,6 +142,17 @@ def process_item(item, log=print):
         log(f"WARNING: {name} is already in the library - skipped (delete the folder "
             "to make it again)")
         return SKIPPED + "folder already exists"
+    usdb = usdb_chart(item, log)
+    url = item["url"]
+    own_video = True
+    if usdb:
+        from .sources.usdb import youtube_id
+        if usdb["video"] and youtube_id(usdb["video"]) != youtube_id(url or ""):
+            log(f"  using the video the USDB chart was timed to: {usdb['video']}")
+            url = usdb["video"]
+        elif not usdb["video"]:
+            own_video = False
+            log("  WARNING: the USDB chart names no video: its timing may not fit this one")
     work = work_dir(library, item.get("key", "0"))
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
@@ -113,8 +161,8 @@ def process_item(item, log=print):
         if not ffmpeg:
             raise RuntimeError("ffmpeg not found (winget install Gyan.FFmpeg)")
         status("Downloading")
-        log(f"Downloading {item['url']}")
-        path, info = video.download(item["url"], os.path.join(work, "download"),
+        log(f"Downloading {url}")
+        path, info = video.download(url, os.path.join(work, "download"),
                                     progress=status, ffmpeg=ffmpeg)
         status("Extracting MP3")
         mp3 = audio_extract.extract_mp3(path, os.path.join(work, name + ".mp3"),
@@ -137,6 +185,17 @@ def process_item(item, log=print):
         shutil.rmtree(work, ignore_errors=True)
     log(f"Wrote {final}")
     tag_year_genre(final, artist, title, item.get("year", ""), item.get("genre", ""), log)
+    if usdb:
+        from .sources.usdb import local_chart
+        chart = os.path.join(final, name + ".txt")
+        have = set(os.listdir(final))
+        text = local_chart(usdb["text"], name + ".mp3",
+                           name + ".mp4" if name + ".mp4" in have else "",
+                           name + ".jpg" if name + ".jpg" in have else "", own_video)
+        with open(chart, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        log(f"UltraStar file from USDB (song {usdb['id']}): {chart}")
+        return chart
     status("Checking lyrics timing")
     check_lyrics(os.path.join(final, name + ".mp3"), artist, title, log)
     if not item.get("generate") or item.get("opts") is None:

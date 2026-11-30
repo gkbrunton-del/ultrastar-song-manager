@@ -46,7 +46,11 @@ SOURCES = (
     ("Most played right now (Last.fm)", "lf_chart", True),
     ("An artist's top songs (ListenBrainz)", "lb_artist", False),
     ("Karaoke favourites (KaraFun)", "kf", False),
+    ("Charts on USDB (your login)", "usdb", False),
 )
+USDB_HELP = ("Your USDB (usdb.animux.de) login, the free account you download charts "
+             "with.\nThe password is kept encrypted for your Windows user in the app's "
+             "settings.\nLeave the username blank to forget the login.")
 COUNTS = ("25", "50", "100", "200")
 LASTFM_HELP = ("Last.fm lists need a free API key:\n\n"
                "1. Open https://www.last.fm/api/account/create and sign in\n"
@@ -76,9 +80,38 @@ def fetch_rows(source, value, limit, key="", progress=lambda t: None):
         rows = charts.listenbrainz_artist(value, limit=limit)
     elif source == "kf":
         rows = charts.karafun(value)
+    elif source == "usdb":
+        rows = usdb_rows(value, limit)
     else:
         raise ValueError(source)
     return rows[:limit]
+
+
+def usdb_rows(query, limit, client=None):
+    """USDB search -> chart rows with the song's USDB id.  'Artist - Title'
+    searches both fields; one word or phrase searches artists, then titles."""
+    from .credentials import load_login
+    from .sources import usdb
+    client = client or usdb.Client(lambda: load_login("usdb"))
+    query = query.strip()
+    if " - " in query:
+        a, _, t = query.partition(" - ")
+        found = client.search(artist=a.strip(), title=t.strip(), limit=limit)
+    else:
+        found = client.search(artist=query, limit=limit)
+        if len(found) < limit:
+            seen = {r["id"] for r in found}
+            found += [r for r in client.search(title=query, limit=limit)
+                      if r["id"] not in seen]
+    rows = []
+    for i, r in enumerate(found[:limit], 1):
+        row = charts.row(i, r["artist"], r["title"], r["year"], source="USDB")
+        row.update(usdb_id=r["id"], genre=r.get("genre", ""),
+                   usdb_note=f"USDB song {r['id']}: rating {r['rating']:g}, "
+                             f"{r['views']} views" + (", golden notes" if r["golden"] else "")
+                             + (f", {r['edition']}" if r["edition"] else ""))
+        rows.append(row)
+    return rows
 
 
 class SearchTab:
@@ -117,6 +150,7 @@ class SearchTab:
         self.tag = tk.StringVar(value="britpop")
         self.artist = tk.StringVar(value="")
         self.kf = tk.StringVar(value=next(iter(charts.KARAFUN_LISTS)))
+        self.usdb_q = tk.StringVar(value="")
         self.params = {
             "bb_year": ttk.Spinbox(self.param_frame, textvariable=self.year, width=8,
                                    from_=charts.FIRST_BILLBOARD, to=last),
@@ -130,6 +164,7 @@ class SearchTab:
             "lb_artist": ttk.Entry(self.param_frame, textvariable=self.artist, width=26),
             "kf": ttk.Combobox(self.param_frame, textvariable=self.kf, width=22,
                                state="readonly", values=list(charts.KARAFUN_LISTS)),
+            "usdb": ttk.Entry(self.param_frame, textvariable=self.usdb_q, width=26),
         }
         for w in self.params.values():
             if isinstance(w, (ttk.Entry, ttk.Combobox, ttk.Spinbox)):
@@ -144,6 +179,8 @@ class SearchTab:
         top.columnconfigure(7, weight=1)
         self.key_btn = ttk.Button(top, text="Last.fm key...", command=self.ask_key)
         self.key_btn.grid(row=0, column=8, sticky="e")
+        self.usdb_btn = ttk.Button(top, text="USDB login...", command=self.ask_usdb_login)
+        self.usdb_btn.grid(row=0, column=9, sticky="e", padx=(8, 0))
 
         opts = ttk.Frame(top)
         opts.grid(row=1, column=0, columnspan=9, sticky="ew", pady=(8, 0))
@@ -228,7 +265,7 @@ class SearchTab:
         self.param_label.config(text={"bb_year": "Year", "bb_decade": "Decade",
                                       "uk_ones": "Decade", "lf_tag": "Tag",
                                       "lf_chart": "", "lb_artist": "Artist",
-                                      "kf": "Playlist"}[key])
+                                      "kf": "Playlist", "usdb": "Artist or title"}[key])
         if key in ("bb_decade",) and self.decade.get() == "1950s":
             self.decade.set("1960s")
         if key == "lf_tag" and settings.get("lastfm_key"):
@@ -238,7 +275,7 @@ class SearchTab:
         key = self.source_key()
         return {"bb_year": self.year, "bb_decade": self.decade, "uk_ones": self.decade,
                 "lf_tag": self.tag, "lf_chart": self.tag, "lb_artist": self.artist,
-                "kf": self.kf}[key].get().strip()
+                "kf": self.kf, "usdb": self.usdb_q}[key].get().strip()
 
     def load_tags(self):
         if getattr(self, "_tags_loaded", False):
@@ -262,6 +299,29 @@ class SearchTab:
         self._tags_loaded = False
         self.status.config(text="Last.fm key saved." if k.strip() else "Last.fm key removed.")
         return bool(k.strip())
+
+    def ask_usdb_login(self):
+        """The user's own USDB username and password (credentials.py)."""
+        from tkinter import simpledialog
+
+        from .credentials import load_login, save_login
+        old = load_login("usdb")
+        user = simpledialog.askstring("USDB login", USDB_HELP + "\n\nUsername:",
+                                      parent=self.root, initialvalue=old[0] if old else "")
+        if user is None:
+            return False
+        user = user.strip()
+        if not user:
+            save_login("usdb", "", "")
+            self.status.config(text="USDB login removed.")
+            return False
+        pw = simpledialog.askstring("USDB login", f"Password for {user}:", show="*",
+                                    parent=self.root)
+        if not pw:
+            return False
+        save_login("usdb", user, pw)
+        self.status.config(text="USDB login saved.")
+        return True
 
     def row(self, key):
         return next((r for r in self.rows if r["key"] == key), None)
@@ -384,6 +444,14 @@ class SearchTab:
         if needs_key and not key and not self.ask_key():
             self.status.config(text="That list needs a Last.fm key.")
             return
+        if source == "usdb":
+            from .credentials import load_login
+            if not load_login("usdb") and not self.ask_usdb_login():
+                self.status.config(text="Searching USDB needs your USDB login.")
+                return
+            if not self.param_value():
+                self.status.config(text="Type an artist or a title to look for on USDB.")
+                return
         key = settings.get("lastfm_key") or ""
         value, limit = self.param_value(), int(self.count.get() or 100)
         self.searching = True
@@ -526,8 +594,9 @@ class SearchTab:
         for r in rows:
             if not r["match"]:
                 continue
+            extra = {"usdb_id": r["usdb_id"]} if r.get("usdb_id") else {}
             if self.app.queue_download(r["match"]["url"], r["artist"], r["title"],
-                                       r.get("year", ""), r.get("genre", "")):
+                                       r.get("year", ""), r.get("genre", ""), **extra):
                 n += 1
             r["queued"] = True               # added now, or was in the queue already
             self.show(r)
