@@ -28,9 +28,14 @@ FIELDS = {
     "music": (lambda r: r["mp3"], "yes / no (a damaged mp3 counts as no)"),
     "ultrastar": (lambda r: r["chart"], "yes / no: has an UltraStar file"),
     "issue": (lambda r: r["entry"].issue, "known problem, e.g. issue=damaged; issue!= any"),
+    "duet": (lambda r: r["entry"].duet, "yes / no: a chart for two singers"),
+    "health": (lambda r: r.get("health", ""),
+               "problems the last Health Check found (health= none, health!= some)"),
+    "confidence": (lambda r: "" if r["conf"] is None else str(r["conf"]),
+                   "0-100, how far to trust a generated chart (confidence<65 = check it)"),
 }
 FILTER_HELP = help_text([(k, v[1]) for k, v in FIELDS.items()]) + \
-    "\n\nExamples:  year=  genre=rock|pop  video=no  year=1980-1989 -live"
+    "\n\nExamples:  year=  genre=rock|pop  video=no  year=1980-1989 -live  conf<65"
 
 
 def needs_repair(e):
@@ -48,13 +53,19 @@ COLUMNS = [Column("sel", "", 36, kind="select"),
            Column("cover", "Cover", 66, kind="check"),
            Column("video", "Video", 66, kind="check"),
            Column("mp3", "Music", 66, kind="check"),
-           Column("chart", "UltraStar", 84, kind="check")]
+           Column("chart", "UltraStar", 84, kind="check"),
+           Column("conf", "Confidence", 92, kind="score")]
+HEAD_TIPS = {"conf": "How far to trust a generated chart, 0-100: about the agreement with "
+                     "a hand-made chart to expect.\nGreen 80+ likely fine, gold 65-79, red under "
+                     "65: check it in the UltraStar File Editor.\nBlank: not made by this generator. "
+                     "Hover a number for the reasons."}
 
 
 def to_row(e):
     return {"id": e.folder, "artist": e.artist, "title": e.title, "year": e.year,
             "genre": e.genre, "cover": bool(e.cover), "video": bool(e.video),
-            "mp3": bool(e.mp3) and not e.issue, "chart": bool(e.chart), "entry": e}
+            "mp3": bool(e.mp3) and not e.issue, "chart": bool(e.chart),
+            "conf": e.confidence, "entry": e}
 
 
 def _hay(row):
@@ -124,6 +135,8 @@ class InventoryTab:
         self.count.pack(side="left", padx=(12, 0))
         self.rescan_btn = ttk.Button(bar, text="Rescan", command=self.rescan)
         self.rescan_btn.pack(side="right")
+        self.health_btn = ttk.Button(bar, text="Health Check", command=self.health_check)
+        self.health_btn.pack(side="right", padx=(0, 8))
 
         self.table = Table(f, COLUMNS)
         self.table.empty_text = "No songs found. Pick your song library folder above."
@@ -132,6 +145,9 @@ class InventoryTab:
         self.table.on_menu = self.popup
         self.table.on_activate = lambda row: row and self.load()
         self.table.sort("artist", desc=False)
+        self.table.head_tips = HEAD_TIPS
+        self.table.cell_tip = lambda row, key: (row["entry"].confidence_note
+                                                if key == "conf" else "")
 
         # ---- the selected songs: click a row, Ctrl/Shift+click or tick boxes
         # for more.  "1" actions need exactly one song; "n" ones work on all.
@@ -142,6 +158,7 @@ class InventoryTab:
             ("Preview Song", self.preview, "1", "playable"),
             ("Open Folder", self.open_folder, "1", "row"),
             ("Rename...", self.rename, "1", "write"),
+            ("Backups...", self.backups, "1", "chart"),
             (None, None, None, None),
             ("Generate UltraStar File(s)...", self.generate_any, "n", "mp3"),
             ("Find Cover(s)", self.cover_any, "n", "write"),
@@ -225,6 +242,30 @@ class InventoryTab:
             return library.scan(root_dir, lambda i, n: report(
                 f"{LOADING}  {i} of {n} song folders read"))
         self.app.run_bg(work, done, failed, progress=progress)
+
+    def health_check(self):
+        """Look for problems in every song folder (health.py) and list them."""
+        from . import health
+        entries = [r["entry"] for r in self.all_rows]
+        if not entries or self.scanning:
+            return
+        self.health_btn.state(["disabled"])
+        self.status.config(text="Checking the library...")
+
+        def done(report):
+            self.health_btn.state(["!disabled"])
+            self.status.config(text=health.summary(report))
+            for r in self.all_rows:
+                ps = report.get(r["id"], [])
+                r["health"] = "; ".join(f"{p.severity}: {p.text}" for p in ps)
+            self._health_dialog = HealthDialog(self, report)
+
+        def failed(err):
+            self.health_btn.state(["!disabled"])
+            self.status.config(text=f"Health check failed: {err}")
+        self.app.run_bg(lambda report: health.check_library(entries, lambda i, n: report(
+            f"Checking the library: {i} of {n}")), done, failed,
+            progress=lambda t: self.status.config(text=t))
 
     def refresh_folder(self, old, new=None):
         """Re-read one song folder (after a rename, cover, delete)."""
@@ -383,7 +424,7 @@ class InventoryTab:
             msg += "\n\nA song is being worked on now; this one joins the Generator queue."
         if e.chart:
             msg += (f"\n\nThis REPLACES the existing chart {os.path.basename(e.chart)}"
-                    " (a copy is kept as .bak if there isn't one already).")
+                    " (a dated copy goes to Backups...).")
         if not messagebox.askyesno("Generate UltraStar File", msg, icon="warning",
                                    default="no", parent=self.root):
             return
@@ -421,6 +462,13 @@ class InventoryTab:
             return
         self.status.config(text=f"Renamed to {new}")
         self.refresh_folder(e.folder, dst)
+
+    def backups(self):
+        e = self.entry()
+        if e and e.chart:
+            self._backup_dialog = BackupDialog(self.app, e,
+                                               lambda: self.refresh_folder(e.folder),
+                                               busy=self.busy(e))
 
     def delete(self):
         from tkinter import messagebox
@@ -568,8 +616,8 @@ class InventoryTab:
                "another, with the settings on the UltraStar Generator tab?\n\nThey join "
                "the queue on the UltraStar Generator tab.")
         if have:
-            msg += (f"\n\n{len(have)} of them already have one; it will be REPLACED (a copy "
-                    "is kept as .bak if there isn't one already).")
+            msg += (f"\n\n{len(have)} of them already have one; it will be REPLACED (a dated "
+                    "copy of each goes to Backups...).")
         if not messagebox.askyesno("Generate UltraStar Files", msg, icon="warning",
                                    default="no", parent=self.root):
             return
@@ -622,7 +670,7 @@ class InventoryTab:
             f"Download again from YouTube:\n\n{lines}\n\nReplaced files go to the Recycle " \
             "Bin. With 'Generate UltraStar File after downloading' ticked on the Song " \
             "Downloads tab, songs that get new music are charted again (old chart kept " \
-            "as .bak)."
+            "in Backups...)."
         if not messagebox.askyesno("Repair Songs", msg, icon="warning", default="no",
                                    parent=self.root):
             return
@@ -914,3 +962,250 @@ class CoverDialog:
                 self.save_btn.state(["!disabled"])
                 self.status.config(text=f"Couldn't save: {err}")
         self.app.run_bg(work, done, failed)
+
+
+def open_chart(app, chart, status=None):
+    """Open a chart in the Chart Editor (the Generator tab's way when there is one)."""
+    try:
+        if hasattr(app, "chart_editor"):
+            app.chart_editor(chart)
+        else:
+            from .preview import show_editor
+            show_editor(chart, master=app.root)
+    except Exception as err:
+        if status is not None:
+            status.config(text=f"Couldn't open it: {err}")
+
+
+class BackupDialog:
+    """The dated copies of a song's chart (backups.py), newest first: open
+    one in the Chart Editor to look at it, or restore it (the current chart
+    is backed up first, so a restore can be undone too)."""
+
+    def __init__(self, app, entry, on_restored, busy=False):
+        import tkinter as tk
+        from tkinter import ttk
+
+        from . import backups, theme
+        self.app, self.e, self.on_restored, self.busy = app, entry, on_restored, busy
+        self.win = win = tk.Toplevel(app.root)
+        win.title(f"Backups: {entry.name}")
+        win.transient(app.root)
+        win.geometry("600x380")
+        theme.dark_title_bar(win, theme.mode() == "dark")
+        f = ttk.Frame(win, padding=14)
+        f.pack(fill="both", expand=True)
+        self.items = backups.list_backups(entry.chart)
+        orig = entry.chart + ".bak"
+        if os.path.isfile(orig):
+            self.items.append(dict(file=orig, time="", reason="the first original (.bak)"))
+        ttk.Label(f, text=("Copies of the chart made before it was overwritten, newest "
+                           "first." if self.items else
+                           "No backups yet: one is made each time the chart is "
+                           "overwritten (Generate, saving in the UltraStar File Editor, header changes)."),
+                  style="Sub.TLabel", wraplength=560, justify="left").pack(anchor="w")
+        self.tree = ttk.Treeview(f, columns=("when", "why"), show="headings", height=10,
+                                 selectmode="browse")
+        self.tree.heading("when", text="Saved")
+        self.tree.heading("why", text="Made")
+        self.tree.column("when", width=180, stretch=False)
+        self.tree.column("why", width=360)
+        from .widgets import align_headings
+        align_headings(self.tree)
+        self.tree.pack(fill="both", expand=True, pady=10)
+        for i, it in enumerate(self.items):
+            when = backups.describe(dict(it, reason="")) if it["time"] else ""
+            self.tree.insert("", "end", iid=str(i), values=(when, it.get("reason", "")))
+        self.tree.bind("<<TreeviewSelect>>", lambda ev: self._buttons())
+        self.tree.bind("<Double-1>", lambda ev: self.view())
+        bottom = ttk.Frame(f)
+        bottom.pack(fill="x")
+        self.status = ttk.Label(bottom, text=("The song is queued or being generated: "
+                                              "restore when it has finished." if busy else ""),
+                                style="Status.TLabel")
+        self.status.pack(side="left")
+        ttk.Button(bottom, text="Close", command=win.destroy).pack(side="right")
+        self.restore_btn = ttk.Button(bottom, text="Restore", style="Accent.TButton",
+                                      command=self.restore, state="disabled")
+        self.restore_btn.pack(side="right", padx=(0, 8))
+        self.view_btn = ttk.Button(bottom, text="Open in UltraStar File Editor", command=self.view,
+                                   state="disabled")
+        self.view_btn.pack(side="right", padx=(0, 8))
+        win.bind("<Escape>", lambda ev: win.destroy())
+
+    def chosen(self):
+        sel = self.tree.selection()
+        return self.items[int(sel[0])] if sel else None
+
+    def _buttons(self):
+        it = self.chosen()
+        self.view_btn.state(["!disabled"] if it else ["disabled"])
+        self.restore_btn.state(["!disabled"] if it and not self.busy else ["disabled"])
+
+    def view(self):
+        """Opens a copy in a temporary folder (with the song's audio), so a
+        save in the editor can't overwrite the backup or the real chart."""
+        import tempfile
+        it = self.chosen()
+        if not it:
+            return
+        d = tempfile.mkdtemp(prefix="usm_backup_")
+        tmp = os.path.join(d, os.path.basename(self.e.chart))
+        shutil.copyfile(it["file"], tmp)
+        if self.e.mp3:
+            dst = os.path.join(d, os.path.basename(self.e.mp3))
+            try:
+                os.link(self.e.mp3, dst)
+            except OSError:
+                try:
+                    shutil.copyfile(self.e.mp3, dst)
+                except OSError:
+                    pass
+        open_chart(self.app, tmp, self.status)
+
+    def restore(self):
+        from tkinter import messagebox
+
+        from . import backups
+        it = self.chosen()
+        if not it or self.busy:
+            return
+        label = backups.describe(it) if it["time"] else it["reason"]
+        if not messagebox.askyesno(
+                "Restore Backup", f"Replace the chart of\n\n{self.e.name}\n\nwith the copy "
+                f"from {label}?\n\nThe current chart is backed up first.",
+                icon="warning", default="no", parent=self.win):
+            return
+        try:
+            backups.restore(it["file"], self.e.chart)
+        except OSError as err:
+            self.status.config(text=f"Couldn't restore: {err}")
+            return
+        self.win.destroy()
+        self.on_restored()
+
+
+class HealthDialog:
+    """Health Check results (health.py): one row per problem, worst first.
+    Tick the songs in the Inventory, open one in the Chart Editor, or fix
+    the problems that have a safe automatic fix (charts are backed up)."""
+
+    def __init__(self, tab, report):
+        import tkinter as tk
+        from tkinter import ttk
+
+        from . import health, theme
+        self.tab, self.app, self.report = tab, tab.app, report
+        self.win = win = tk.Toplevel(tab.root)
+        win.title("Library Health Check")
+        win.transient(tab.root)
+        win.geometry("900x500")
+        theme.dark_title_bar(win, theme.mode() == "dark")
+        f = ttk.Frame(win, padding=14)
+        f.pack(fill="both", expand=True)
+        self.head = ttk.Label(f, text=health.summary(report), style="Sub.TLabel")
+        self.head.pack(anchor="w")
+        box = ttk.Frame(f)
+        box.pack(fill="both", expand=True, pady=10)
+        self.tree = ttk.Treeview(box, columns=("song", "sev", "problem", "fix"),
+                                 show="headings", selectmode="extended")
+        for key, title, w, st in (("song", "Song", 240, False), ("sev", "Severity", 80, False),
+                                  ("problem", "Problem", 440, True), ("fix", "Fix", 90, False)):
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=w, stretch=st)
+        from .widgets import align_headings
+        align_headings(self.tree)
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.problems = {}
+        self.fill()
+        self.tree.bind("<<TreeviewSelect>>", lambda ev: self._buttons())
+        self.tree.bind("<Double-1>", lambda ev: self.edit())
+        bottom = ttk.Frame(f)
+        bottom.pack(fill="x")
+        self.status = ttk.Label(bottom, text="", style="Status.TLabel")
+        self.status.pack(side="left")
+        ttk.Button(bottom, text="Close", command=win.destroy).pack(side="right")
+        self.fix_btn = ttk.Button(bottom, text="Fix", style="Accent.TButton", command=self.fix)
+        self.fix_btn.pack(side="right", padx=(0, 8))
+        self.edit_btn = ttk.Button(bottom, text="Open in UltraStar File Editor", command=self.edit)
+        self.edit_btn.pack(side="right", padx=(0, 8))
+        self.tick_btn = ttk.Button(bottom, text="Select These Songs", command=self.tick)
+        self.tick_btn.pack(side="right", padx=(0, 8))
+        win.bind("<Escape>", lambda ev: win.destroy())
+        self._buttons()
+
+    def fill(self):
+        self.tree.delete(*self.tree.get_children())
+        self.problems = {}
+        sev_rank = {"error": 0, "warning": 1, "info": 2}
+        rows = sorted(((p, folder) for folder, ps in self.report.items() for p in ps),
+                      key=lambda x: (sev_rank[x[0].severity], x[0].name.casefold()))
+        for i, (p, _folder) in enumerate(rows):
+            iid = str(i)
+            self.problems[iid] = p
+            self.tree.insert("", "end", iid=iid, values=(
+                p.name, p.severity, p.text, "yes" if p.fix else ""))
+
+    def chosen(self):
+        sel = self.tree.selection() or self.tree.get_children()
+        return [self.problems[i] for i in sel]
+
+    def _buttons(self):
+        sel = [self.problems[i] for i in self.tree.selection()]
+        pool = sel or list(self.problems.values())
+        fixable = [p for p in pool if p.fix]
+        self.fix_btn.configure(text=f"Fix ({len(fixable)})" if fixable else "Fix")
+        self.fix_btn.state(["!disabled"] if fixable else ["disabled"])
+        self.edit_btn.state(["!disabled"] if len(sel) == 1 and sel[0].chart
+                            else ["disabled"])
+        self.tick_btn.configure(text="Select These Songs" if sel else "Select All These Songs")
+        self.tick_btn.state(["!disabled"] if pool else ["disabled"])
+
+    def tick(self):
+        folders = {p.folder for p in self.chosen()}
+        t = self.tab.table
+        t.checked = set(folders)
+        t.redraw()
+        self.tab.update_buttons()
+        self.tab.status.config(text=f"{len(folders)} song(s) from the Health Check selected")
+
+    def edit(self):
+        sel = [self.problems[i] for i in self.tree.selection()]
+        if len(sel) == 1 and sel[0].chart:
+            open_chart(self.app, sel[0].chart, self.status)
+
+    def fix(self):
+        from tkinter import messagebox
+
+        from . import health
+        from types import SimpleNamespace
+        todo = [p for p in self.chosen()
+                if p.fix and not self.tab.busy(SimpleNamespace(folder=p.folder))]
+        if not todo:
+            return
+        kinds = sorted({p.text.split(" (")[0] for p in todo})
+        if not messagebox.askyesno(
+                "Fix Problems", f"Fix {len(todo)} problem(s)?\n\n" + "\n".join(kinds[:8]) +
+                "\n\nEach chart is backed up first (Inventory > Backups...).",
+                parent=self.win):
+            return
+        done, failed = 0, []
+        for p in todo:
+            try:
+                health.fix(p)
+                done += 1
+                self.report[p.folder].remove(p)
+                if not self.report[p.folder]:
+                    del self.report[p.folder]
+            except Exception as err:
+                failed.append(f"{p.name}: {err}")
+        self.fill()
+        self.head.config(text=health.summary(self.report))
+        self.status.config(text=f"Fixed {done}" + (f", {len(failed)} failed" if failed else ""))
+        if failed:
+            messagebox.showerror("Fix Problems", "\n".join(failed[:15]), parent=self.win)
+        self._buttons()
+        self.tab.rescan(quiet=True)

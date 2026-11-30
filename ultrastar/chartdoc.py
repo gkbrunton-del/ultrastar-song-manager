@@ -36,6 +36,7 @@ class ChartDoc:
         self.header = []           # raw '#TAG:value' lines in file order
         self.notes = []
         self.read_only = ""        # reason the file can't be saved back, if any
+        self.duet = False          # P1/P2 sections: each note has "singer" 1 or 2
         self._next_id = 0
         self._undo, self._redo = [], []
         self.saved_state = None
@@ -51,6 +52,8 @@ class ChartDoc:
         except UnicodeDecodeError:
             text = raw.decode("cp1252", errors="replace")
         pending_br = None
+        singer = 0                 # 0 = solo; 1 / 2 after a P1 / P2 line (duets)
+        first_of = set()           # singers whose first note has been read
         for ln in text.splitlines():
             s = ln.rstrip("\r")
             if s.startswith("#"):
@@ -62,8 +65,11 @@ class ChartDoc:
                     b, l, pt = int(p[1]), int(p[2]), int(p[3])
                 except (ValueError, IndexError):
                     continue
-                self.notes.append(self._new(s[0], b, l, pt, p[4] if len(p) > 4 else "",
-                                            pending_br if self.notes else None))
+                n = self._new(s[0], b, l, pt, p[4] if len(p) > 4 else "",
+                              pending_br if singer in first_of else None)
+                n["singer"] = singer
+                first_of.add(singer)
+                self.notes.append(n)
                 pending_br = None
             elif s.startswith("-"):
                 parts = s.split()
@@ -71,10 +77,14 @@ class ChartDoc:
                     pending_br = int(parts[1]) if len(parts) >= 2 else -1
                 except ValueError:
                     pending_br = -1
-                if not self.notes:
+                if singer not in first_of:
                     pending_br = None
-            elif s.strip() in ("P1", "P2", "P3"):
-                self.read_only = "duet charts (P1/P2) can be viewed but not edited"
+            elif s.strip() in ("P1", "P2"):
+                singer, pending_br = int(s.strip()[1]), None
+                self.duet = True
+            elif s.strip() == "P3":
+                self.read_only = "charts with notes for both singers (P3) can be viewed " \
+                                 "but not edited"
             elif s.strip() == "E":
                 break
         if not self.tag("BPM"):
@@ -83,15 +93,16 @@ class ChartDoc:
         if self.tag("RELATIVE").lower() in ("yes", "true", "1"):
             self.read_only = "#RELATIVE charts can be viewed but not edited"
         # '-' lines without a usable beat: put the break where the gap is
+        self.sort()
         for i, n in enumerate(self.notes):
             if n["br"] == -1:
-                n["br"] = self.notes[i - 1]["beat"] + self.notes[i - 1]["length"]
-        self.sort()
+                p = self.prev_of(i)
+                n["br"] = None if p is None else p["beat"] + p["length"]
 
     def _new(self, kind, beat, length, pitch, text, br=None):
         self._next_id += 1
         return dict(id=self._next_id, kind=kind, beat=int(beat), length=max(1, int(length)),
-                    pitch=int(pitch), text=text, br=br)
+                    pitch=int(pitch), text=text, br=br, singer=0)
 
     def tag(self, name):
         for h in self.header:
@@ -131,8 +142,42 @@ class ChartDoc:
     # ---- lookup -------------------------------------------------------
     def sort(self):
         self.notes.sort(key=lambda n: (n["beat"], n["id"]))
-        if self.notes:
-            self.notes[0]["br"] = None
+        seen = set()
+        for n in self.notes:                    # each singer's first note starts no break
+            if n.get("singer", 0) not in seen:
+                n["br"] = None
+                seen.add(n.get("singer", 0))
+
+    def prev_of(self, i):
+        """The note before note i sung by the same singer (duets), or None."""
+        s = self.notes[i].get("singer", 0)
+        for j in range(i - 1, -1, -1):
+            if self.notes[j].get("singer", 0) == s:
+                return self.notes[j]
+        return None
+
+    def singers(self):
+        """[0] for a solo chart, [1, 2] for a duet."""
+        return sorted({n.get("singer", 0) for n in self.notes}) or [0]
+
+    def set_singer(self, ids, singer):
+        """Give notes to singer 1 or 2 (makes the chart a duet)."""
+        ns = [n for n in self.notes if n["id"] in ids and n.get("singer", 0) != singer]
+        if not ns or singer not in (1, 2):
+            return False
+        self.checkpoint()
+        if not self.duet:
+            for n in self.notes:
+                n["singer"] = n.get("singer") or 1
+            self.duet = True
+        for n in ns:
+            n["singer"] = singer
+            n["br"] = None
+        self.sort()
+        for i, n in enumerate(self.notes):         # a moved note starts its own line
+            if n["id"] in ids and self.prev_of(i) is not None:
+                self._set_break(n, True)
+        return True
 
     def by_id(self, nid):
         for n in self.notes:
@@ -152,7 +197,9 @@ class ChartDoc:
         n = self.notes[i]
         if i == 0 or n["br"] is None:
             return None
-        p = self.notes[i - 1]
+        p = self.prev_of(i)
+        if p is None:
+            return None
         if p["beat"] <= n["br"] <= n["beat"]:
             return n["br"]
         return max(p["beat"], min(p["beat"] + p["length"], n["beat"]))
@@ -166,14 +213,21 @@ class ChartDoc:
             out.append(dict(id=n["id"], kind=n["kind"], pitch=n["pitch"], text=n["text"],
                             start=self.to_sec(n["beat"]),
                             end=self.to_sec(n["beat"] + n["length"])))
-        lines, cur = [], []
         for n, o in zip(self.notes, out):
-            if n["br"] is not None and cur:
+            o["singer"] = n.get("singer", 0)
+        lines = []
+        for s in self.singers():
+            cur = []
+            for n, o in zip(self.notes, out):
+                if n.get("singer", 0) != s:
+                    continue
+                if n["br"] is not None and cur:
+                    lines.append(cur)
+                    cur = []
+                cur.append(o)
+            if cur:
                 lines.append(cur)
-                cur = []
-            cur.append(o)
-        if cur:
-            lines.append(cur)
+        lines.sort(key=lambda l: l[0]["start"])
         info = [(l[0]["start"], l[-1]["end"],
                  "".join(x["text"] for x in l if x["text"].strip() != "~").strip())
                 for l in lines]
@@ -301,6 +355,8 @@ class ChartDoc:
         if text is None:
             text = "~" if prev and prev[-1]["beat"] + prev[-1]["length"] >= beat else " la"
         n = self._new(":", beat, length, pitch, text)
+        if self.duet:
+            n["singer"] = prev[-1].get("singer", 1) if prev else 1
         self.notes.append(n)
         self.sort()
         self.normalize()
@@ -364,10 +420,10 @@ class ChartDoc:
         if i <= 0:
             n["br"] = None
             return
-        if not on:
+        p = self.prev_of(i)
+        if not on or p is None:
             n["br"] = None
         elif n["br"] is None:
-            p = self.notes[i - 1]
             n["br"] = min(p["beat"] + p["length"], n["beat"])
 
     def toggle_break(self, nid):
@@ -417,7 +473,7 @@ class ChartDoc:
             return []
         b0 = ns[0]["beat"]
         return [dict(kind=n["kind"], beat=n["beat"] - b0, length=n["length"],
-                     pitch=n["pitch"], text=n["text"],
+                     pitch=n["pitch"], text=n["text"], singer=n.get("singer", 0),
                      br=None if k == 0 or n["br"] is None else n["br"] - b0)
                 for k, n in enumerate(ns)]
 
@@ -432,6 +488,8 @@ class ChartDoc:
         for c in clip:
             n = self._new(c["kind"], beat + c["beat"], c["length"], c["pitch"], c["text"],
                           None if c["br"] is None else beat + c["br"])
+            if self.duet:
+                n["singer"] = c.get("singer") or 1
             self.notes.append(n)
             new.append(n["id"])
         self.sort()
@@ -490,14 +548,30 @@ class ChartDoc:
         self._write_gap(gap_ms)
         return True
 
+    def line_spans(self):
+        """[(text, start_beat, end_beat)] per lyric line (chart.find_chorus)."""
+        out = []
+        for i, n in enumerate(self.notes):
+            if not out or self.break_beat(i) is not None:
+                out.append(["", n["beat"], n["beat"] + n["length"]])
+            if n["text"].strip() not in ("~", "-"):
+                out[-1][0] += n["text"]
+            out[-1][2] = max(out[-1][2], n["beat"] + n["length"])
+        return [tuple(x) for x in out]
+
     # ---- writing ------------------------------------------------------
     def lines_out(self):
         out = list(self.header)
-        for i, n in enumerate(self.notes):
-            br = self.break_beat(i)
-            if br is not None:
-                out.append(f"- {br}")
-            out.append(f"{n['kind']} {n['beat']} {n['length']} {n['pitch']} {n['text']}")
+        for s in self.singers():
+            if self.duet:
+                out.append(f"P{s or 1}")
+            for i, n in enumerate(self.notes):
+                if n.get("singer", 0) != s:
+                    continue
+                br = self.break_beat(i)
+                if br is not None:
+                    out.append(f"- {br}")
+                out.append(f"{n['kind']} {n['beat']} {n['length']} {n['pitch']} {n['text']}")
         out.append("E")
         return out
 
@@ -512,6 +586,8 @@ class ChartDoc:
         if os.path.exists(path) and not os.path.exists(backup_path(path)):
             shutil.copy2(path, backup_path(path))
             bak = backup_path(path)
+        from .backups import make_backup
+        make_backup(path, "before saving in the UltraStar File Editor")
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(self.lines_out()) + "\n")

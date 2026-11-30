@@ -20,7 +20,8 @@ class Column:
     title: str
     width: int = 100
     stretch: float = 0          # share of spare width (0 = fixed)
-    kind: str = "text"          # "text", "check" (tick/cross) or "select" (checkbox)
+    kind: str = "text"          # "text", "check" (tick/cross), "select" (checkbox)
+                                # or "score" (0-100, green / gold / red; blank = none)
     anchor: str = "w"
 
 
@@ -68,6 +69,7 @@ def draw_box(canvas, cx, cy, fill, ink, outline, on, partial=False, size=7):
 class Table:
     ROW_H = 26
     HEAD_H = 30
+    score_high, score_low = 80, 65          # "score" column colours
 
     def __init__(self, parent, columns):
         import tkinter as tk
@@ -110,6 +112,10 @@ class Table:
             c.bind(key, lambda e, s=step: self.move(s))
         c.bind("<Return>", lambda e: self.on_activate and self.on_activate(self.selected_row()))
         c.bind("<space>", lambda e: self.selected is not None and self.toggle(self.selected))
+        # hover text: head_tips[column key] over a header, cell_tip(row, key) over a cell
+        self.head_tips, self.cell_tip = {}, None
+        from .widgets import Tooltip
+        self.tooltip = Tooltip(c, self._tip_text, per_event=True)
 
     # ------------------------------------------------------------ data ---
     def set_rows(self, rows):
@@ -232,6 +238,15 @@ class Table:
         return "break"
 
     # ----------------------------------------------------------- mouse ---
+    def _tip_text(self, e):
+        col = self._col_at(e.x)
+        if col is None:
+            return ""
+        if e.y < self.HEAD_H:
+            return self.head_tips.get(col.key, "")
+        row = self._row_at(e.y)
+        return (self.cell_tip(row, col.key) or "") if row and self.cell_tip else ""
+
     def _row_at(self, y):
         if y < self.HEAD_H:
             return None
@@ -347,6 +362,12 @@ class Table:
                 elif col.kind == "check":
                     colour = fg if sel else (p["ok"] if v else p["err"])
                     draw_mark(c, (x0 + x1) / 2, cy, bool(v), colour)
+                elif col.kind == "score":
+                    if v is not None and v != "":
+                        colour = fg if sel else (p["ok"] if v >= self.score_high else
+                                                 p["gold"] if v >= self.score_low else p["err"])
+                        c.create_text((x0 + x1) / 2, cy, anchor="center", font=self.font,
+                                      fill=colour, text=str(v))
                 else:
                     c.create_text(x0 + 10, cy, anchor="w", font=self.font, fill=fg,
                                   text=self._elide(str(v or ""), x1 - x0 - 16, self.font))

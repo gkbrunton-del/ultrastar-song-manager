@@ -55,6 +55,8 @@ class DownloadsTab:
         for key, title, width in COLS:
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, stretch=key != "status")
+        from .widgets import align_headings
+        align_headings(self.tree)
         sb = ttk.Scrollbar(qf, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")

@@ -138,7 +138,8 @@ def test_repair_replaces_damaged_music_and_missing_video_and_regenerates(tmp_pat
             "library": str(tmp_path), "key": 7, "generate": True, "opts": Options(mp3="")}
     res = batch.process_item(item, lambda m: None)
     assert calls == ["download", "mp3", "silent"] and trashed == ["old.mp3"]
-    assert sorted(os.listdir(folder)) == ["Annie - Girlfriend.mp3", "Annie - Girlfriend.mp4",
+    assert sorted(os.listdir(folder)) == [".backups",       # dated copies (backups.py)
+                                          "Annie - Girlfriend.mp3", "Annie - Girlfriend.mp4",
                                           "Annie - Girlfriend.txt", "Annie - Girlfriend.txt.bak"]
     chart = (folder / "Annie - Girlfriend.txt").read_text()
     assert "#MP3:Annie - Girlfriend.mp3" in chart and "#VIDEO:Annie - Girlfriend.mp4" in chart

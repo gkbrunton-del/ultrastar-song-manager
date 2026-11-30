@@ -32,6 +32,9 @@ class SongEntry:
     video: str = ""
     cover: str = ""
     issue: str = ""        # a known problem (damaged mp3...), see set_issue
+    confidence: object = None   # 0-100 from the last generation (confidence.py), or None
+    confidence_note: str = ""   # why, for the tooltip
+    duet: bool = False          # the chart has two singers (#P1/#P2)
 
     @property
     def name(self):
@@ -94,11 +97,38 @@ def read_song(folder, issues=None):
     e.video = _pick(folder, files, hdr.get("VIDEO"), VIDEO_EXT, name)
     e.cover = _pick(folder, files, hdr.get("COVER"), IMAGE_EXT, name, skip=("[bg]",))
     e.year, e.genre = hdr.get("YEAR", ""), hdr.get("GENRE", "")
+    e.duet = bool(hdr.get("P1") or hdr.get("DUETSINGERP1"))
+    if chart:
+        e.confidence, e.confidence_note = read_confidence(chart)
     if (not e.year or not e.genre) and e.mp3:
         tags = read_tags(e.mp3)
         e.year = e.year or tags.get("year", "")
         e.genre = e.genre or tags.get("genre", "")
     return e
+
+
+def read_confidence(chart):
+    """(score, note) the generator left for this chart in .autogen/, or
+    (None, "") for a chart it didn't make."""
+    import json
+
+    from .confidence import describe, from_snapshot
+    from .feedback import snapshot_paths
+    snap, meta_p = snapshot_paths(chart)
+    try:
+        with open(meta_p, encoding="utf-8") as f:
+            c = from_snapshot(json.load(f))
+    except (OSError, ValueError, AttributeError):
+        return None, ""
+    if not c:
+        return None, ""
+    note = "Confidence " + describe(c)
+    try:
+        if os.path.getmtime(chart) > os.path.getmtime(meta_p) + 2:
+            note += "\n(scored as generated; the chart has been edited since)"
+    except OSError:
+        pass
+    return c["score"], note
 
 
 def song_folders(root):
@@ -156,9 +186,9 @@ def clear_issue(folder):
 
 
 # ------------------------------------------------------------- editing ---
-def _rewrite_header(chart, change):
+def _rewrite_header(chart, change, reason="before a header change"):
     """Apply change(dict of header tags) to a chart, keeping its encoding,
-    line order and every non-header line."""
+    line order and every non-header line (a dated copy goes to .backups/)."""
     with open(chart, "rb") as f:
         text, enc = _decode(f.read())
     lines = text.splitlines()
@@ -182,6 +212,10 @@ def _rewrite_header(chart, change):
             at = next((i + 1 for i, ln in enumerate(out) if ln.upper().startswith("#MP3:")),
                       len(out))
             out.insert(at, f"#{k}:{v}")
+    if new == tags:
+        return
+    from .backups import make_backup
+    make_backup(chart, reason)
     with open(chart, "w", encoding=enc, errors="replace", newline="\n") as f:
         f.write("\n".join(out + lines[head:]) + "\n")
 
@@ -191,6 +225,33 @@ def set_header_tag(chart, key, value):
         tags[key.upper()] = value
         return tags
     _rewrite_header(chart, change)
+
+
+def add_preview_medley(chart, replace=False):
+    """Write #PREVIEWSTART and #MEDLEYSTARTBEAT/#MEDLEYENDBEAT (the first
+    chorus, chart.preview_medley) into a chart that lacks them.  Tags already
+    there are kept unless replace.  -> the tags written ({} = nothing to do)."""
+    from .chart import preview_medley
+    from .chartdoc import ChartDoc
+    doc = ChartDoc(chart)
+    if doc.read_only:
+        return {}
+    have = {k: doc.tag(k) for k in ("PREVIEWSTART", "MEDLEYSTARTBEAT", "MEDLEYENDBEAT")}
+    got = preview_medley(doc.line_spans(), doc.bpm, doc.gap_ms)
+    if not replace:
+        if have["PREVIEWSTART"]:
+            got.pop("PREVIEWSTART", None)
+        if have["MEDLEYSTARTBEAT"] or have["MEDLEYENDBEAT"]:
+            got.pop("MEDLEYSTARTBEAT", None)
+            got.pop("MEDLEYENDBEAT", None)
+    if not got:
+        return {}
+
+    def change(tags):
+        tags.update(got)
+        return tags
+    _rewrite_header(chart, change, "before setting the preview/medley")
+    return got
 
 
 def set_year_genre(entry, year="", genre=""):
@@ -251,7 +312,7 @@ def rename_song(folder, artist, title):
                 if tags.get(k):
                     tags[k] = renamed(tags[k])
             return tags
-        _rewrite_header(entry.chart, change)
+        _rewrite_header(entry.chart, change, "before Rename")
     for fn in os.listdir(folder):
         to = renamed(fn)
         if to != fn:

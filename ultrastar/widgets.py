@@ -103,3 +103,10 @@ def tree_tooltip(tree, text_for):
             return ""
         return text_for(iid, key)
     return Tooltip(tree, text, per_event=True)
+
+
+def align_headings(tree):
+    """Column titles sit where the column's text does (ttk centres them by
+    default), like the Inventory's table: left for text, right for numbers."""
+    for c in tree["columns"]:
+        tree.heading(c, anchor=tree.column(c, "anchor"))

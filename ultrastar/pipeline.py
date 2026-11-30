@@ -33,6 +33,7 @@ from .transcribe import transcribe, transcribe_clips
 
 
 PITCH_CACHE_VERSION = 1        # bump when track_pitch changes its output
+ASR_CACHE_VERSION = 1          # bump when transcribe changes its output
 
 
 def vocals_cache_path(mp3, out_dir):
@@ -52,6 +53,43 @@ def save_vocals_cache(src, dst, log):
         os.replace(dst + ".part", dst)
     except Exception as e:                       # a cache is optional
         log(f"  (couldn't keep the separated vocals for next time: {e})")
+
+
+def asr_cache_path(pitch_cache, opts, prompt):
+    """Whisper's words for these vocals, model, language and lyric prompt."""
+    import hashlib
+    key = hashlib.sha1(f"{opts.model}|{opts.language}|{prompt or ''}".encode("utf-8"))
+    base = pitch_cache[:-len(f".pitch{PITCH_CACHE_VERSION}.npz")]
+    return f"{base}.asr{ASR_CACHE_VERSION}-{key.hexdigest()[:12]}.json"
+
+
+def cached_transcribe(vocals, opts, log, prompt, pitch_cache):
+    """transcribe(), kept next to the cached vocals: a re-run of the same song
+    with the same model, language and lyrics (to try other note or line
+    settings) skips Whisper, the slowest step after Demucs.  Only with
+    isolated vocals (pitch_cache set), like the pitch cache."""
+    import json
+    from dataclasses import asdict
+
+    from .core import Word
+    path = asr_cache_path(pitch_cache, opts, prompt) if pitch_cache else None
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                words = [Word(**w) for w in json.load(f)]
+            log(f"Using Whisper's words from an earlier run ({len(words)} words)")
+            return words
+        except (OSError, ValueError, TypeError):
+            pass
+    words = transcribe(vocals, opts, log, prompt)
+    if path and words:
+        try:
+            with open(path + ".part", "w", encoding="utf-8") as f:
+                json.dump([asdict(w) for w in words], f)
+            os.replace(path + ".part", path)
+        except OSError:
+            pass
+    return words
 
 
 def add_year_genre(meta, opts, log):
@@ -77,6 +115,24 @@ def add_year_genre(meta, opts, log):
             f"({info['source']})")
 
 
+def _learned(notes, opts, log):
+    """Corrections learned from earlier Chart Editor edits (learn.py), applied
+    before quantizing.  -> (golden fraction to use, what was applied: kept in
+    the snapshot so the next lesson is measured against the raw generator)."""
+    try:
+        from . import learn
+        name = re.sub(r'[<>:"/\\|?*]', "_", f"{opts.artist} - {opts.title}")
+        # the chart this run replaces may hold fresh edits: learn them first
+        learn.record(os.path.join(opts.out_dir, name, name + ".txt"), log)
+        if not opts.learn_edits:
+            return opts.golden_fraction, {}
+        adj = learn.adjustments(opts.out_dir, name)
+        return learn.apply(notes, adj, opts.golden_fraction, log), adj
+    except Exception as e:                       # never stop a run for this
+        log(f"  (couldn't use what was learned from edits: {e})")
+        return opts.golden_fraction, {}
+
+
 def _feedback_archive(txt, log):
     """Before overwriting a chart: keep it if it was edited by hand (feedback.py)."""
     try:
@@ -84,6 +140,56 @@ def _feedback_archive(txt, log):
         archive_if_edited(txt, log)
     except Exception as e:                       # never stop a run for this
         log(f"  (couldn't keep the edited chart for the accuracy report: {e})")
+
+
+def _backup(txt, log):
+    """A dated copy of the chart about to be replaced (backups.py)."""
+    from .backups import make_backup
+    if os.path.isfile(txt):
+        b = make_backup(txt, "before Generate")
+        if b:
+            log(f"  previous chart backed up as .backups/{os.path.basename(b)}")
+
+
+def _preview_medley(meta, notes, bpm, gap_s, log):
+    """#PREVIEWSTART and #MEDLEYSTARTBEAT/#MEDLEYENDBEAT from the first chorus
+    (chart.preview_medley).  A #PREVIEWSTART carried over from an existing
+    chart (someone may have picked it) is kept; medley beats are always new,
+    since they depend on this run's BPM and GAP."""
+    from .chart import note_lines, preview_medley
+    tags = meta.setdefault("tags", {})
+    got = preview_medley(note_lines(notes), bpm, gap_s * 1000)
+    if tags.get("PREVIEWSTART"):
+        got.pop("PREVIEWSTART", None)
+    for k in ("MEDLEYSTARTBEAT", "MEDLEYENDBEAT"):
+        tags.pop(k, None)
+    tags.update(got)
+    if "MEDLEYSTARTBEAT" in got:
+        b0, b1 = int(got["MEDLEYSTARTBEAT"]), int(got["MEDLEYENDBEAT"])
+        log(f"  chorus for preview/medley: {gap_s + b0 * 15 / bpm:.1f}-"
+            f"{gap_s + b1 * 15 / bpm:.1f} s")
+
+
+def _confidence(notes, times, voiced, key, stats, n_asr, n_fill, isolated, has_lyrics,
+                synced, log):
+    """How far to trust this chart (confidence.py); kept in the snapshot so
+    the Inventory can show it.  Never stops a run."""
+    try:
+        from .confidence import describe, score, voiced_fraction
+        timed = stats.get("timed_lines") or 0
+        c = score(voiced=voiced_fraction(notes, times, voiced),
+                  keyfit=key[1] if key else 0.0,
+                  lines=stats.get("first_matched", 0) / timed if synced and timed else None,
+                  outside=stats.get("outside", 0) / n_asr if n_asr else 0.0,
+                  filler=n_fill / len(notes) if notes else 0.0,
+                  isolated=isolated, lyrics=has_lyrics,
+                  heard=(stats["anchored"] / stats["words"]
+                         if has_lyrics and stats.get("words") else None))
+        log(f"Confidence: {describe(c)}")
+        return c
+    except Exception as e:
+        log(f"  (couldn't work out a confidence score: {e})")
+        return None
 
 
 def _feedback_snapshot(txt, opts, info, log):
@@ -255,6 +361,7 @@ def generate(opts, log=print):
         rms = frame_rms(vocals)
 
         lyric_lines, windows = None, None
+        stats = {}                       # alignment numbers for the confidence score
         fetched = None
         raw_lyrics = ""                  # as written, for "na na"/"ooh" lines
         if opts.lyrics:
@@ -272,7 +379,7 @@ def generate(opts, log=print):
             if fetched:
                 lyric_lines, windows, raw_lyrics = fetched_lines(fetched, opts, log)
         prompt = " ".join(" ".join(l) for l in lyric_lines)[:400] if lyric_lines else None
-        asr = transcribe(vocals, opts, log, prompt)
+        asr = cached_transcribe(vocals, opts, log, prompt, pitch_cache)
         if not asr:
             raise RuntimeError("No speech/singing detected by Whisper.")
         if fetched and len(fetched.get("others") or []) > 0:
@@ -284,7 +391,6 @@ def generate(opts, log=print):
                 lyric_lines, windows, raw_lyrics = fetched_lines(fetched, opts, log)
         if lyric_lines:
             log("Aligning supplied lyrics to transcription...")
-            stats = {}
             words = align_lyrics(lyric_lines, asr, act, audio_end, opts.include_extras,
                                  windows, log, stats=stats)
             if windows and synced_misfit(stats.get("outside", 0), len(asr)):
@@ -295,7 +401,7 @@ def generate(opts, log=print):
                     f"{len(asr)} Whisper words outside their line) - aligning without it")
                 windows = None
                 words = align_lyrics(lyric_lines, asr, act, audio_end,
-                                     opts.include_extras, None, log)
+                                     opts.include_extras, None, log, stats=stats)
             late = [w for w in words if w.start >= audio_end - 0.25]
             if late:     # lyrics of a longer version: lines pushed past the end
                 words = [w for w in words if w.start < audio_end - 0.25]
@@ -320,7 +426,7 @@ def generate(opts, log=print):
             from .force_align import realign
             realign(words, vocals, opts.language, log)
             words.sort(key=lambda w: w.start)
-        fill_regions = []
+        fill_regions, n_fill = [], 0
         if opts.fill_text and isolated and act is not None:
             # without vocal isolation the guitar would be "sung" too
             regions = find_wordless_singing(words, voiced, act, midi)
@@ -335,7 +441,7 @@ def generate(opts, log=print):
                 fill = filler_words(regions, voiced, act, opts.fill_text, texts=texts,
                                     rms=rms)
                 words = sorted(words + fill, key=lambda w: w.start)
-                fill_regions = regions
+                fill_regions, n_fill = regions, len(fill)
                 how = {"heard": "heard", "lyrics": "from lyrics",
                        "song": "heard elsewhere", "default": "fallback"}
                 log(f"Filled {len(regions)} wordless sung passage(s) with "
@@ -349,8 +455,8 @@ def generate(opts, log=print):
             k = fold_filler_pitches(notes, fill_regions)
             if k:
                 log(f"  moved {k} filler notes by octaves into the lead's range")
+        key = estimate_key(midi, voiced, act)
         if opts.snap_key:
-            key = estimate_key(midi, voiced, act)
             if key is None:
                 log("Key: not enough singing to detect - pitches left as measured")
             else:
@@ -369,11 +475,21 @@ def generate(opts, log=print):
             k = mark_freestyle(notes)
             if k:
                 log(f"  {k} ad-lib lines (words not in the lyrics) made freestyle")
+        golden_fraction, learned = _learned(notes, opts, log)
         gap_s = notes[0].t0
         quantize(notes, gap_s, bpm)
         if opts.golden:
-            k = mark_golden(notes, opts.golden_fraction, opts.title)
+            k = mark_golden(notes, golden_fraction, opts.title)
             log(f"Golden notes on {k} phrases")
+        if opts.duet:
+            from .chart import assign_singers
+            got = assign_singers(notes)
+            if got:
+                log(f"Duet: {got[0]} lines for singer 1, {got[1]} for singer 2 "
+                    "(split by voice; fix any line with right-click > Singer in the editor)")
+            else:
+                log("Duet: the voices don't separate clearly by pitch - written as a solo "
+                    "chart (give lines to singer 2 in the editor: right-click > Singer)")
 
         name = re.sub(r'[<>:"/\\|?*]', "_", f"{opts.artist} - {opts.title}")
         out = os.path.join(opts.out_dir, name)
@@ -384,6 +500,7 @@ def generate(opts, log=print):
         txt = os.path.join(out, name + ".txt")
         meta["tags"] = collect_tags(opts.mp3, out, name, txt, opts.artist, opts.title, log)
         add_year_genre(meta, opts, log)
+        _preview_medley(meta, notes, bpm, gap_s, log)
         if fetched:
             for ext, key_ in (("txt", "plain"), ("lrc", "synced")):
                 if fetched.get(key_):
@@ -391,12 +508,16 @@ def generate(opts, log=print):
                               encoding="utf-8") as f:
                         f.write(fetched[key_])
         _feedback_archive(txt, log)
+        _backup(txt, log)
         write_txt(txt, opts, notes, bpm, int(round(gap_s * 1000)), name + ".mp3", meta)
+        conf = _confidence(notes, times, voiced, key, stats, len(asr), n_fill, isolated,
+                           bool(lyric_lines), bool(windows), log)
         _feedback_snapshot(txt, opts, dict(bpm=bpm, gap_ms=int(round(gap_s * 1000)),
                                            notes=len(notes), isolated=isolated,
                                            lyrics_source=("file" if opts.lyrics else
                                                           "lrclib" if lyric_lines else "whisper"),
-                                           synced=bool(windows)), log)
+                                           synced=bool(windows), confidence=conf,
+                                           learned=learned), log)
         log(f"Done: {len(notes)} notes -> {txt}")
         return txt
     finally:

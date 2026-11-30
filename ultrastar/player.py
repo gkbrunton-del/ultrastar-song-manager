@@ -48,14 +48,21 @@ def find_media(chart, header_value, exts, prefer=""):
 
 
 def song_lines(doc):
-    """-> [[{kind, start, end, pitch, text}, ...], ...] one list per lyric line."""
+    """-> [[{kind, start, end, pitch, text, singer}, ...], ...] one list per
+    lyric line, in time order (a duet's two singers' lines interleaved)."""
     lines = []
-    for i, n in enumerate(doc.notes):
-        note = dict(kind=n["kind"], pitch=n["pitch"], text=n["text"],
-                    start=doc.to_sec(n["beat"]), end=doc.to_sec(n["beat"] + n["length"]))
-        if not lines or doc.break_beat(i) is not None:
-            lines.append([])
-        lines[-1].append(note)
+    for s in doc.singers():
+        cur = None
+        for i, n in enumerate(doc.notes):
+            if n.get("singer", 0) != s:
+                continue
+            note = dict(kind=n["kind"], pitch=n["pitch"], text=n["text"], singer=s,
+                        start=doc.to_sec(n["beat"]), end=doc.to_sec(n["beat"] + n["length"]))
+            if cur is None or doc.break_beat(i) is not None:
+                cur = []
+                lines.append(cur)
+            cur.append(note)
+    lines.sort(key=lambda ln: ln[0]["start"])
     return lines
 
 
@@ -443,8 +450,10 @@ class SongPreview:
     def draw_progress(self, t, W, H):
         z = self.bar_zone(H)
         y = H - z / 2
-        x0, x1 = W * 0.04, W * 0.90
+        x0, x1 = W * 0.075, W * 0.90
         cv = self.cv
+        cv.create_text(W * 0.015, y, anchor="w", text=fmt_clock(t),      # time so far
+                       fill="#e0e0e0", font=self.f_small, tags="ov")
         cv.create_rectangle(x0, y - 3, x1, y + 3, fill="#3a3a48", outline="", tags="ov")
         for ln in self.lines:                       # where the singing is
             a = x0 + ln[0]["start"] / self.end * (x1 - x0)

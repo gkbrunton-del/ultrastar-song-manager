@@ -41,6 +41,7 @@ class Note:
     b1: int = 0
     pf: object = None   # un-rounded pitch (for key snapping)
     adlib: bool = False  # from a word Whisper heard that the lyrics don't have
+    singer: int = 0      # duets: 1 or 2 (0 = solo chart)
 
 
 @dataclass
@@ -68,6 +69,9 @@ class Options:
                                  # alignment (needs torchaudio + vocal isolation)
     fine_notes: bool = True      # split held syllables into pitch steps, start
                                  # notes at the consonant, hold line ends
+    learn_edits: bool = True     # use what Chart Editor edits taught (learn.py)
+    duet: bool = False           # split the lines between two singers by voice
+                                 # (chart.assign_singers); solo if they don't separate
     fill_text: str = "nah"       # wordless singing: used when Whisper heard no
                                  # "ooh"/"la"/"yeah" there ("" = don't fill)
     extra: dict = field(default_factory=dict)

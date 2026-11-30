@@ -205,6 +205,9 @@ def test_demucs_vocals_and_pitch_are_cached_and_wordless_singing_filled(song, mo
     # second run: nothing recomputed
     run(song, use_demucs=True)
     assert song["calls"]["demucs"] == 1 and song["calls"]["pitch"] == 1
+    assert song["calls"]["asr"] == 1                  # Whisper's words kept too
+    run(song, use_demucs=True, model="small")         # another model: heard again
+    assert song["calls"]["asr"] == 2
     # --fill-text "" turns filling off
     txt3, _ = run(song, use_demucs=True, fill_text="")
     assert "nah" not in [w["txt"] for w in sung_words(txt3)]
@@ -328,3 +331,67 @@ def test_synced_misfit_threshold():
     assert pipeline.synced_misfit(68, 239)          # White Wedding, 28%
     assert not pipeline.synced_misfit(30, 376)      # Linkin Park, 8%
     assert not pipeline.synced_misfit(0, 0)
+
+
+def test_confidence_score_is_logged_and_kept_in_the_snapshot(song):
+    import json
+    txt, logs = run(song)
+    line = next(m for m in logs if m.startswith("Confidence: "))
+    meta = json.load(open(os.path.join(os.path.dirname(txt), ".autogen",
+                                       f"{NAME}.autogen.json"), encoding="utf-8"))
+    c = meta["info"]["confidence"]
+    assert 0 <= c["score"] <= 100 and line.startswith(f"Confidence: {c['score']} ")
+    assert c["features"]["heard"] > 0.9          # every lyric word but one was heard
+    # no vocal isolation in this test: that is named as a reason
+    assert any("vocal isolation" in r for r in c["reasons"])
+
+
+def test_rerun_backs_up_the_old_chart_and_keeps_a_previewstart(song):
+    from ultrastar import backups
+    txt, _ = run(song)
+    body = open(txt, encoding="utf-8").read().replace("#PREVIEWSTART:9.480",
+                                                       "#PREVIEWSTART:3.000")
+    open(txt, "w", encoding="utf-8").write(body)
+    _, logs = run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))
+    assert "#PREVIEWSTART:3.000" in open(txt, encoding="utf-8").read()
+    [b] = backups.list_backups(txt)
+    assert b["reason"] == "before Generate" and any("backed up" in m for m in logs)
+
+
+def _raise_octave(txt):
+    out = []
+    for ln in open(txt, encoding="utf-8").read().splitlines():
+        p = ln.split(" ", 4)
+        if len(p) >= 4 and p[0] in (":", "*", "F"):
+            p[3] = str(int(p[3]) + 12)
+            ln = " ".join(p)
+        out.append(ln)
+    open(txt, "w", encoding="utf-8").write("\n".join(out) + "\n")
+
+
+def test_regenerating_an_edited_song_keeps_what_the_edit_taught(song):
+    txt, _ = run(song)
+    first = [w["p"] for w in sung_words(txt)]
+    _raise_octave(txt)                                  # the person moved it up an octave
+    _, logs = run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))
+    assert any("learned from your edits" in m for m in logs)
+    assert any(m.startswith("Learned from edits:") and "octave +12" in m for m in logs)
+    again = [w["p"] for w in sung_words(txt)]
+    assert [round(float(np.median(a))) + 12 for a in first] == \
+        [round(float(np.median(b))) for b in again]
+    _, logs = run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"), learn_edits=False)
+    assert not any(m.startswith("Learned from edits:") for m in logs)
+
+
+def test_learned_octave_survives_a_rerun_without_new_edits(song):
+    txt, _ = run(song)
+    _raise_octave(txt)
+    run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))       # applies +12
+    _, logs = run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))   # no new edits
+    assert any(m.startswith("Learned from edits:") and "octave +12" in m for m in logs)
+
+
+def test_duet_option_stays_solo_when_one_voice(song):
+    txt, logs = run(song, duet=True)
+    assert any(m.startswith("Duet: the voices don't separate") for m in logs)
+    assert "\nP1\n" not in open(txt, encoding="utf-8").read()

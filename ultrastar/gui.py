@@ -58,6 +58,8 @@ def build_editor(parent, root, app):
     finev = tk.BooleanVar(value=True)
     forcev = tk.BooleanVar(value=True)
     freestylev = tk.BooleanVar(value=True)
+    learnv = tk.BooleanVar(value=True)
+    duetv = tk.BooleanVar(value=False)
     goldpct = tk.StringVar(value="7")
     maxwords = tk.IntVar(value=8)
     from .widgets import Tooltip
@@ -154,7 +156,7 @@ def build_editor(parent, root, app):
         lbl.grid(row=r % 4, column=(r // 4) * 2, sticky="w", padx=(0 if r < 4 else 14, 10),
                  pady=2)
         w = make(set_f)
-        w.grid(row=r % 4, column=(r // 4) * 2 + 1, sticky="w", pady=2)
+        w.grid(row=r % 4, column=(r // 4) * 2 + 1, sticky="we", pady=2)   # equal widths
         for x in (lbl, w):
             Tooltip(x, tip)
     opts_f = ttk.LabelFrame(mid, text=" Options ", style="Card.TLabelframe",
@@ -196,7 +198,15 @@ def build_editor(parent, root, app):
             ("Line timing check", forcev,
              "Forced alignment (English, needs Isolate vocals): moves a line start "
              "later when the words were\nplaced too early. Turn off if lines now "
-             "start late."))):
+             "start late."),
+            ("Learn from my edits", learnv,
+             "Uses what you corrected in the UltraStar File Editor: line starts/ends you keep "
+             "moving, how many golden\nnotes you like, and for a song you edited before, "
+             "its offset and octave. Needs a few edited songs."),
+            ("Duet (two singers)", duetv,
+             "Splits the lines between two singers by their voice (a man and a woman "
+             "work best) and writes\na duet chart (P1/P2). Stays solo when the voices "
+             "don't separate; fix lines in the editor\nwith right-click > Singer."))):
         cb = ttk.Checkbutton(opts_f, text=text, variable=var)
         cb.grid(row=i % 4, column=i // 4, sticky="w", padx=(0, 18), pady=2)
         Tooltip(cb, tip)
@@ -216,6 +226,8 @@ def build_editor(parent, root, app):
                                        ("status", "Status", 260, True)):
         qtree.heading(key, text=title)
         qtree.column(key, width=width, stretch=stretch, anchor="e" if key == "n" else "w")
+    from .widgets import align_headings
+    align_headings(qtree)
     q_sb = ttk.Scrollbar(q_f, orient="vertical", command=qtree.yview)
     qtree.configure(yscrollcommand=q_sb.set)
     qtree.grid(row=0, column=0, rowspan=3, sticky="nsew")
@@ -331,6 +343,7 @@ def build_editor(parent, root, app):
                     use_synced=syncedv.get(), snap_key=snapv.get(),
                     keep_backing=backingv.get(), fine_notes=finev.get(),
                     force_align=forcev.get(), freestyle_adlibs=freestylev.get(),
+                    learn_edits=learnv.get(), duet=duetv.get(),
                     golden_fraction=gold, max_line_words=max(3, words),
                     fill_text=(fillword.get().strip() or "nah") if fillv.get() else "")
         o.mp3 = o.mp3.strip().strip('"')

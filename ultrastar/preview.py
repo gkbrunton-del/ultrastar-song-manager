@@ -656,6 +656,11 @@ class ChartEditor:
         for k, name in KINDS.items():
             types.add_command(label=name, command=lambda k=k: self.set_kind(k))
         m.add_cascade(label="Type", menu=types)
+        singers = tk.Menu(m, tearoff=0)            # duets: who sings the selected notes
+        for s in (1, 2):
+            singers.add_command(label=f"Singer {s}" + ("  (teal)" if s == 2 else ""),
+                                command=lambda s=s: self.set_singer(s))
+        m.add_cascade(label="Singer (duet)", menu=singers)
         m.add_command(label="Toggle line break    L", command=self.toggle_break)
         m.add_command(label="Split    S", command=self.split_selected)
         m.add_command(label="Merge    M", command=self.merge_selected)
@@ -751,19 +756,23 @@ class ChartEditor:
         if x < left + 40 or x > right - 80:
             self.cv.xview_moveto(max(0.0, (x - 200) / total))
 
-    def fill(self, kind, selected=False):
-        c = self.GOLD if kind in "*G" else self.FREE if kind in "FR" else self.NOTE
+    SINGER2 = "#2fb39a"            # duets: singer 2's normal notes (teal)
+
+    def fill(self, kind, selected=False, singer=0):
+        c = self.GOLD if kind in "*G" else self.FREE if kind in "FR" else \
+            self.SINGER2 if singer == 2 else self.NOTE
         return tint(c) if selected else c
 
-    def border(self, kind):
+    def border(self, kind, singer=0):
         """Faint outline so notes that touch still read as separate notes."""
-        return shade(self.fill(kind), 0.45)
+        return shade(self.fill(kind, singer=singer), 0.45)
 
     def paint_selection(self):
         for x0, y0, x1, y1, nid in self._rects:
             on, n = nid in self.sel, self.doc.by_id(nid)
-            self.cv.itemconfigure(f"n{nid}", outline=self.SEL if on else self.border(n["kind"]),
-                                  width=2 if on else 1, fill=self.fill(n["kind"], on))
+            s = n.get("singer", 0)
+            self.cv.itemconfigure(f"n{nid}", outline=self.SEL if on else self.border(n["kind"], s),
+                                  width=2 if on else 1, fill=self.fill(n["kind"], on, s))
 
     # ---- mouse --------------------------------------------------------
     def roll_bottom(self):
@@ -1203,6 +1212,11 @@ class ChartEditor:
         if self.editable() and self.doc.set_kind(self.sel, kind):
             self.after_edit()
 
+    def set_singer(self, singer):
+        """Duets: give the selected notes to singer 1 or 2 (saved as P1 / P2)."""
+        if self.sel and self.editable() and self.doc.set_singer(self.sel, singer):
+            self.after_edit()
+
     def toggle_break(self):
         ids = self.sel_list()
         if ids and self.editable() and self.doc.toggle_break(ids[0]):
@@ -1282,6 +1296,10 @@ class ChartEditor:
         msg = "Saved " + os.path.basename(self.doc.path)
         if bak:
             msg += "  (original kept as " + os.path.basename(bak) + ")"
+        from .learn import record                 # what the edits teach the generator
+        learned = record(self.doc.path)
+        if learned:
+            msg += "; " + learned
         self.info_lbl.config(text=msg)
         self.refresh_ui()
         return True
@@ -1427,8 +1445,9 @@ class ChartEditor:
         for x0, y0, x1, y1, n in preview_geometry(self.song, self.pps, self.row_h,
                                                   self.pmin, self.pmax, self.TOP):
             on = n["id"] in self.sel
-            cv.create_rectangle(x0, y0, x1, y1, fill=self.fill(n["kind"], on),
-                                outline=self.SEL if on else self.border(n["kind"]),
+            s = n.get("singer", 0)
+            cv.create_rectangle(x0, y0, x1, y1, fill=self.fill(n["kind"], on, s),
+                                outline=self.SEL if on else self.border(n["kind"], s),
                                 width=2 if on else 1, tags=("note", f"n{n['id']}"))
             if n["kind"] in "RG":                  # rap: hatched so it reads apart
                 cv.create_line(x0, y1, x1, y0, fill=self.BG, tags=("note-mark",))

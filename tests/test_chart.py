@@ -235,3 +235,96 @@ def test_golden_notes_skip_freestyle():
     ch.mark_golden(notes, target=0.3)
     assert not any(n.kind == "*" for n in notes if n.adlib)
     assert all(n.kind == "F" for n in notes if n.adlib)
+
+
+# ---- chorus -> #PREVIEWSTART / #MEDLEY tags -------------------------------
+def _lines(texts, beats=100, gap=8):
+    out, b = [], 0
+    for t in texts:
+        out.append((t, b, b + beats))
+        b += beats + gap
+    return out
+
+
+def test_find_chorus_picks_the_block_sung_most_often():
+    v = ["verse one a", "verse one b"]
+    c = ["this is the chorus", "sing it loud"]
+    lines = _lines(v + c + ["verse two a", "verse two b"] + c + ["bridge"] + c)
+    i, k, seen = ch.find_chorus(lines, beat_s=15 / 300)
+    assert (i, k, seen) == (2, 2, 3)
+
+
+def test_find_chorus_none_without_repeats_and_preview_falls_back():
+    lines = _lines([f"line {n}" for n in range(12)])
+    assert ch.find_chorus(lines, 15 / 300) is None
+    tags = ch.preview_medley(lines, 300, 1000)
+    assert "MEDLEYSTARTBEAT" not in tags
+    first_quarter = next(b for _, b, _ in lines if b >= lines[-1][2] / 4)
+    assert float(tags["PREVIEWSTART"]) == round(1.0 + first_quarter * 0.05 - 0.5, 3)
+
+
+def test_preview_medley_tags_for_the_first_chorus():
+    c = ["Hook line here!", "and again, here"]
+    lines = _lines(["a b c", "d e f"] + c + ["g h", "i j"] + c)
+    tags = ch.preview_medley(lines, 300, 2000)
+    assert tags["MEDLEYSTARTBEAT"] == str(lines[2][1])
+    assert tags["MEDLEYENDBEAT"] == str(lines[3][2])
+    assert float(tags["PREVIEWSTART"]) == round(2.0 + lines[2][1] * 0.05 - 0.5, 3)
+    assert ch.preview_medley([], 300, 0) == {}
+
+
+# ---- duets ------------------------------------------------------------------
+def _duet_notes(pitches):
+    """One 2-note line per entry, 1 s apart, at that pitch."""
+    notes = []
+    for li, p in enumerate(pitches):
+        t = 1.0 + li * 2.0
+        notes += [Note(t, t + 0.4, p, "la", li), Note(t + 0.5, t + 0.9, p + 1, " di", li)]
+    return notes
+
+
+def test_assign_singers_splits_two_voices_first_singer_is_one():
+    pitches = [17, 5, 4, 17, 18, 6, 5, 16]          # high voice starts
+    notes = _duet_notes(pitches)
+    assert ch.assign_singers(notes) == (4, 4)
+    by_line = {n.line: n.singer for n in notes}
+    assert [by_line[i] for i in range(8)] == [1, 2, 2, 1, 1, 2, 2, 1]
+
+
+def test_assign_singers_leaves_a_solo_singer_alone():
+    assert ch.assign_singers(_duet_notes([5, 6, 7, 8, 9, 10, 9, 8])) is None   # one range
+    assert ch.assign_singers(_duet_notes([5, 17, 5])) is None                  # too few lines
+    assert ch.assign_singers(_duet_notes([5, 5, 5, 5, 5, 5, 5, 17])) is None   # one odd line
+    assert all(n.singer == 0 for n in _duet_notes([5]))
+
+
+def test_duet_chart_written_in_sections_and_read_back(tmp_path):
+    from ultrastar.chartdoc import ChartDoc
+    notes = _duet_notes([5, 17, 4, 18, 5, 17])
+    ch.tidy_lines(notes)
+    nt.quantize(notes, 1.0, 300)
+    ch.assign_singers(notes)
+    p = tmp_path / "d.txt"
+    meta = {"tags": {"MEDLEYSTARTBEAT": "10", "MEDLEYENDBEAT": "90"}}
+    ch.write_txt(str(p), Options(mp3="x.mp3", title="T", artist="A"), notes, 300, 1000,
+                 "x.mp3", meta)
+    text = p.read_text()
+    lines = text.splitlines()
+    assert "#P1:Singer 1" in lines and "#P2:Singer 2" in lines and "MEDLEY" not in text
+    assert lines.index("P1") < lines.index("P2") and lines[-1] == "E"
+    got = ch.load_ultrastar(str(p))
+    assert len(got["lines"]) == 6
+    assert [l[0] for l in got["lines"]] == sorted(l[0] for l in got["lines"])
+    assert {n["singer"] for n in got["notes"]} == {1, 2}
+    doc = ChartDoc(str(p))
+    assert doc.duet and not doc.read_only and len(doc.song()["lines"]) == 6
+    assert doc.lines_out() == lines                 # editor writes it back unchanged
+
+
+def test_solo_chart_ignores_carried_singer_names(tmp_path):
+    notes = [Note(1.0, 1.3, 5, "la", 0)]
+    nt.quantize(notes, 1.0, 300)
+    p = tmp_path / "x.txt"
+    ch.write_txt(str(p), Options(mp3="x.mp3", title="T", artist="A"), notes, 300, 1000,
+                 "x.mp3", {"tags": {"P1": "Elton"}})
+    assert "P1" not in p.read_text()
