@@ -10,6 +10,15 @@ from .core import HOP, HOP_S
 from .gpu import _torch_cuda_status
 
 
+def _demucs_error(r):
+    """The lines of Demucs' output that say what went wrong, without its
+    progress bars (which used to be all the log showed)."""
+    lines = [ln.strip() for ln in ((r.stderr or "") + "\n" + (r.stdout or "")).splitlines()]
+    lines = [ln for ln in lines if ln and "|" not in ln and "seconds/s" not in ln
+             and not ln.startswith("%")]
+    return (": " + " / ".join(lines[-4:])[-400:]) if lines else ""
+
+
 def separate_vocals(mp3, workdir, log):
     """Demucs vocal isolation: GPU first (if PyTorch has CUDA), then CPU."""
     has_cuda, info = _torch_cuda_status()
@@ -32,10 +41,16 @@ def separate_vocals(mp3, workdir, log):
         except Exception as e:
             log(f"  Demucs could not start: {e}")
             return None
-        hits = glob.glob(os.path.join(workdir, "**", "vocals.*"), recursive=True)
-        if r.returncode == 0 and hits:
+        hits = [h for h in glob.glob(os.path.join(workdir, "**", "vocals.*"), recursive=True)
+                if os.path.getsize(h) > 0]
+        if hits:
+            if r.returncode != 0:
+                # the vocals were written, then something failed on the way
+                # out (a CUDA clean-up crash): the separation itself is done
+                log(f"  Demucs on {label} exited with code {r.returncode} after writing "
+                    "the vocals - using them" + _demucs_error(r))
             return hits[0]
-        log(f"  Demucs on {label} failed: " + (r.stderr or "")[-300:].strip())
+        log(f"  Demucs on {label} failed (exit code {r.returncode})" + _demucs_error(r))
     log("  Demucs failed (is it installed? pip install demucs). Using full mix.")
     return None
 

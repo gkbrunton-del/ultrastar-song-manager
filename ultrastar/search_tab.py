@@ -334,7 +334,10 @@ class SearchTab:
             self.status.config(text="USDB login removed.")
             self.usdb_login_changed()
             return False
-        pw = simpledialog.askstring("USDB login", f"Password for {user}:", show="*",
+        pw = simpledialog.askstring("USDB login", f"Password for {user}:\n\n(Stored only "
+                                    "in your Windows Credential Manager, entry "
+                                    "UltraStarSongManager:usdb - never in a file.)",
+                                    show="*",
                                     parent=self.root)
         if not pw:
             return False

@@ -234,3 +234,45 @@ def test_cli_no_freestyle_adlibs(monkeypatch):
     run_main(monkeypatch, "song.mp3", "--no-freestyle-adlibs")
     run_main(monkeypatch, "song.mp3")
     assert [o.freestyle_adlibs for o in seen] == [False, True]
+
+
+def test_demucs_vocals_written_count_even_if_demucs_exits_with_an_error(tmp_path, monkeypatch):
+    """Demucs reached 100% on the GPU and wrote the vocals, then exited
+    non-zero: that is not a failed separation (no second run on the CPU), and
+    the log shows the real error, not the progress bar."""
+    import subprocess
+    import types
+
+    from ultrastar import audio
+    runs = []
+
+    def fake_run(cmd, **kw):
+        runs.append(cmd)
+        d = tmp_path / "htdemucs" / "song"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "vocals.wav").write_bytes(b"RIFF....")
+        bar = "100%|" + "#" * 70 + "| 324.0/324.0 [00:28<00:00, 11.39seconds/s]"
+        return types.SimpleNamespace(returncode=1, stdout="",
+                                     stderr=bar + "\nRuntimeError: CUDA error at exit\n" + bar)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(audio, "_torch_cuda_status", lambda: (True, "cuda"))
+    logs = []
+    got = audio.separate_vocals("song.mp3", str(tmp_path), logs.append)
+    assert got and got.endswith("vocals.wav") and len(runs) == 1
+    note = next(m for m in logs if "exited with code 1" in m)
+    assert "CUDA error at exit" in note and "seconds/s" not in note
+
+
+def test_demucs_failure_log_shows_the_error_not_the_progress_bar(tmp_path, monkeypatch):
+    import subprocess
+    import types
+
+    from ultrastar import audio
+    bar = "100%|####| 324.0/324.0 [00:28<00:00, 11.39seconds/s]"
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: types.SimpleNamespace(
+        returncode=1, stdout="", stderr=bar + "\nOSError: no space left\n" + bar))
+    monkeypatch.setattr(audio, "_torch_cuda_status", lambda: (False, "cpu only"))
+    logs = []
+    assert audio.separate_vocals("song.mp3", str(tmp_path), logs.append) is None
+    fail = next(m for m in logs if "failed (exit code 1)" in m)
+    assert fail.endswith("OSError: no space left") and "seconds/s" not in fail
