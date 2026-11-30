@@ -6,6 +6,9 @@ from .core import HOP, HOP_S, SR
 
 def _pyin(seg):
     import librosa
+
+    from .fastviterbi import install
+    install()                # same path as librosa's decoder, ~10x quicker
     f0, voiced, _ = librosa.pyin(
         seg, fmin=librosa.note_to_hz("C2"), fmax=librosa.note_to_hz("C6"),
         sr=SR, frame_length=2048, hop_length=HOP)
@@ -61,7 +64,8 @@ def track_pitch(y, log, workers=None, ctx_s=0.5, chunk_s=30.0):
         s0 = max(0, a - ctx)
         jobs.append(y[s0 * HOP:min(len(y), (b + ctx) * HOP)])
     if workers is None:
-        workers = max(1, min(6, (os.cpu_count() or 2) - 1))
+        workers = max(1, min(3, (os.cpu_count() or 2) - 1))   # same result; more
+        # workers hardly help since the quick decoder (fastviterbi) and cost memory
     res = _parallel(_pyin, jobs, workers, log)
     f0 = np.full(n, np.nan)
     voiced = np.zeros(n, bool)

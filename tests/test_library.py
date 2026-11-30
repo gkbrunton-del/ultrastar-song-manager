@@ -137,3 +137,46 @@ def test_scan_reads_the_confidence_the_generator_left(tmp_path):
     e = library.read_song(str(d))
     assert e.confidence == 61 and "70% of the notes" in e.confidence_note
     assert "edited since" not in e.confidence_note
+
+
+def test_rescan_reads_only_changed_folders_and_sees_every_change(tmp_path, monkeypatch):
+    make_song(tmp_path, "Oasis - Wonderwall")
+    make_song(tmp_path, "Blur - Song 2", files=("mp3",), chart=None)
+    first = library.scan(str(tmp_path))
+    reads = []
+    real = library._read_song
+    monkeypatch.setattr(library, "_read_song",
+                        lambda folder, *a, **k: reads.append(os.path.basename(folder))
+                        or real(folder, *a, **k))
+    assert library.scan(str(tmp_path)) == first and reads == []    # nothing changed
+    chart = tmp_path / "Oasis - Wonderwall" / "Oasis - Wonderwall.txt"
+    chart.write_text("\n".join(CHART).replace("1995", "1994") + "\n", encoding="utf-8")
+    (tmp_path / "Blur - Song 2" / "Blur - Song 2.jpg").write_bytes(b"x")
+    again = {e.name: e for e in library.scan(str(tmp_path))}
+    assert sorted(reads) == ["Blur - Song 2", "Oasis - Wonderwall"]
+    assert again["Oasis - Wonderwall"].year == "1994"
+    assert again["Blur - Song 2"].cover
+    library.set_issue(str(tmp_path / "Blur - Song 2"), "damaged mp3")
+    reads.clear()
+    again = {e.name: e for e in library.scan(str(tmp_path))}
+    assert reads == [] and again["Blur - Song 2"].issue == "damaged mp3"   # issues: always fresh
+    again["Blur - Song 2"].title = "changed by a caller"
+    assert library.scan(str(tmp_path))[0].title == "Song 2"         # callers get copies
+
+
+def test_rescan_sees_a_new_confidence_snapshot(tmp_path):
+    import json
+
+    from ultrastar import feedback
+    d = make_song(tmp_path, "Oasis - Wonderwall")
+    chart = str(d / "Oasis - Wonderwall.txt")
+    assert library.scan(str(tmp_path))[0].confidence is None
+    _, meta_p = feedback.snapshot_paths(chart)
+    os.makedirs(os.path.dirname(meta_p))
+    with open(meta_p, "w", encoding="utf-8") as f:
+        json.dump({"info": {"confidence": {"score": 61, "level": "low", "reasons": []}}}, f)
+    assert library.scan(str(tmp_path))[0].confidence == 61
+    with open(meta_p, "w", encoding="utf-8") as f:        # rewritten in place
+        json.dump({"info": {"confidence": {"score": 75, "level": "medium", "reasons": []}}}, f)
+    os.utime(meta_p, ns=(os.stat(meta_p).st_atime_ns, os.stat(meta_p).st_mtime_ns + 10**9))
+    assert library.scan(str(tmp_path))[0].confidence == 75

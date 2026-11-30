@@ -38,7 +38,7 @@ exit $status
 # Modules whose output is the chart itself: a change here can move accuracy,
 # so the commit also runs the real-song accuracy check.
 CHART_MODULES = {"align", "audio", "chart", "core", "fill", "lyrics", "metadata", "notes",
-                 "pipeline", "pitch", "transcribe", "gpu", "force_align"}
+                 "pipeline", "pitch", "transcribe", "gpu", "force_align", "fastviterbi"}
 ACCURACY_FILES = ("tests/baselines/accuracy.json", "tests/test_accuracy.py")
 # Test setup / dependencies: anything could break, run the whole quick suite.
 EVERYTHING = re.compile(r"(^|/)(conftest\.py|pytest\.ini|requirements[^/]*\.txt|run_tests\.py"

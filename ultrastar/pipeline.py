@@ -92,17 +92,48 @@ def cached_transcribe(vocals, opts, log, prompt, pitch_cache):
     return words
 
 
-def add_year_genre(meta, opts, log):
+def start_year_genre(meta, opts):
+    """Start the online year/genre lookup in the background (it waits on the
+    network for seconds) while the audio is analysed; add_year_genre picks the
+    answer up later, at the same step and with the same log lines as before.
+    None when the audio tags already have both."""
+    if meta.get("year") and meta.get("genre"):
+        return None
+    import threading
+    artist, title = opts.artist, opts.title
+    box = {"lines": [], "artist_title": (artist, title)}
+
+    def work():
+        try:
+            from .sources.songinfo import lookup
+            box["info"] = lookup(artist, title, box["lines"].append)
+        except Exception as e:                   # reported by add_year_genre
+            box["error"] = e
+    box["thread"] = threading.Thread(target=work, daemon=True, name="year-genre")
+    box["thread"].start()
+    return box
+
+
+def add_year_genre(meta, opts, log, early=None):
     """#YEAR/#GENRE: from the audio tags or a carried-over chart, else looked
-    up online (iTunes / MusicBrainz, sources/songinfo.py)."""
+    up online (iTunes / MusicBrainz, sources/songinfo.py).  early: the
+    lookup start_year_genre began for this song, if any."""
     tags = meta.get("tags") or {}
     have_year = meta.get("year") or tags.get("YEAR")
     have_genre = meta.get("genre") or tags.get("GENRE")
     if have_year and have_genre:
         return
     try:
-        from .sources.songinfo import lookup
-        info = lookup(opts.artist, opts.title, log)
+        if early is not None and (early["artist_title"] == (opts.artist, opts.title)):
+            early["thread"].join()
+            for line in early["lines"]:
+                log(line)
+            if "error" in early:
+                raise early["error"]
+            info = early["info"]
+        else:
+            from .sources.songinfo import lookup
+            info = lookup(opts.artist, opts.title, log)
     except Exception as e:                       # optional: never stop a run
         log(f"  (year/genre lookup skipped: {e})")
         return
@@ -312,6 +343,7 @@ def generate(opts, log=print):
             log("  " + d)
 
     log(f"Loading {opts.mp3}")
+    early = start_year_genre(meta, opts)
     mix, _ = librosa.load(opts.mp3, sr=SR, mono=True)
     check_decode(opts.mp3, len(mix) / SR, log)
     vocals = mix
@@ -499,7 +531,7 @@ def generate(opts, log=print):
             shutil.copyfile(opts.mp3, dst_mp3)
         txt = os.path.join(out, name + ".txt")
         meta["tags"] = collect_tags(opts.mp3, out, name, txt, opts.artist, opts.title, log)
-        add_year_genre(meta, opts, log)
+        add_year_genre(meta, opts, log, early)
         _preview_medley(meta, notes, bpm, gap_s, log)
         if fetched:
             for ext, key_ in (("txt", "plain"), ("lrc", "synced")):

@@ -218,6 +218,7 @@ class SongPreview:
         self.clock0 = None                    # silent clock when there's no audio
         self.pg, self.video, self.still, self.messages = None, None, None, []
         self._photo, self._frame_key, self._size = None, None, (0, 0)
+        self._drawn = None                    # what the last draw showed (see tick)
         self._init_audio()
         self._init_video()
 
@@ -389,8 +390,12 @@ class SongPreview:
         top = self.band_top(H)
         canvas[top:] = (canvas[top:] * 0.25 + 8).astype(np.uint8)   # dark lyric band
         canvas[top:top + 2] = (110, 40, 130)
-        self._photo = ImageTk.PhotoImage(Image.fromarray(canvas))
-        self.cv.itemconfigure(self.bg_item, image=self._photo)
+        pic = Image.fromarray(canvas)
+        if self._photo is not None and (self._photo.width(), self._photo.height()) == (W, H):
+            self._photo.paste(pic)                # same size: reuse the Tk image
+        else:
+            self._photo = ImageTk.PhotoImage(pic)
+            self.cv.itemconfigure(self.bg_item, image=self._photo)
 
     def draw(self, t):
         cv = self.cv
@@ -476,7 +481,14 @@ class SongPreview:
         if not self.alive:
             return
         try:
-            self.draw(self.position())
+            t = self.position()
+            # paused (or stopped) and nothing else changed: the picture on
+            # screen is already right, so don't rebuild it every tick
+            key = (t, self.playing, self.cv.winfo_width(), self.cv.winfo_height(),
+                   tuple(self.messages))
+            if key != self._drawn:
+                self.draw(t)
+                self._drawn = key
         except self.tk.TclError:
             return
         self.win.after(self.TICK_MS, self.tick)

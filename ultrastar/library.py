@@ -71,13 +71,67 @@ def _pick(folder, files, tag_value, exts, stem, skip=()):
     return os.path.join(folder, found[0]) if found else ""
 
 
-def read_song(folder, issues=None):
-    """-> SongEntry for one song folder (issues: known_issues(), read once by scan)."""
-    name = os.path.basename(os.path.normpath(folder))
+def _listing(folder):
+    """-> (sorted file names, signature of the folder's contents).  One
+    directory read: on Windows os.scandir gives each file's size and time
+    without a stat call per file."""
+    files, sig = [], []
     try:
-        files = sorted(f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f)))
+        with os.scandir(folder) as it:
+            for d in it:
+                try:
+                    if d.is_file():
+                        st = d.stat()
+                        files.append(d.name)
+                        sig.append((d.name, st.st_size, st.st_mtime_ns))
+                    elif d.name == ".autogen":       # confidence snapshots
+                        sig.append((d.name, -1, d.stat().st_mtime_ns))
+                except OSError:
+                    pass
     except OSError:
-        files = []
+        return [], None
+    files.sort()
+    sig.sort()
+    return files, tuple(sig)
+
+
+# folder -> (signature, SongEntry without its issue): scan() reads a song folder
+# again only when a file in it changed, so a rescan of a big library is quick
+_cache = {}
+
+
+def read_song(folder, issues=None, cached=False):
+    """-> SongEntry for one song folder (issues: known_issues(), read once by scan).
+    cached=True (scan) reuses the last read while the folder's files (names,
+    sizes, times) and its confidence snapshot are unchanged."""
+    import dataclasses
+    files, sig = _listing(folder)
+    key = os.path.normcase(os.path.abspath(folder))
+    if sig is not None:
+        sig = (folder, sig)
+    hit = _cache.get(key) if cached and sig is not None else None
+    if hit is not None and hit[0] == sig and hit[2] == _meta_time(hit[1].chart):
+        return dataclasses.replace(hit[1], issue=issue_of(folder, issues))
+    e = _read_song(folder, files, issues)
+    if sig is not None:
+        _cache[key] = (sig, dataclasses.replace(e), _meta_time(e.chart))
+    return e
+
+
+def _meta_time(chart):
+    """Time of the chart's confidence snapshot (written beside the chart's
+    copy in .autogen/), None without one."""
+    if not chart:
+        return None
+    from .feedback import snapshot_paths
+    try:
+        return os.stat(snapshot_paths(chart)[1]).st_mtime_ns
+    except OSError:
+        return None
+
+
+def _read_song(folder, files, issues=None):
+    name = os.path.basename(os.path.normpath(folder))
     chart, hdr = "", {}
     charts = [f for f in files if _is_chart_name(f)]
     charts.sort(key=lambda f: (os.path.splitext(f)[0].lower() != name.lower(), f.lower()))
@@ -133,11 +187,18 @@ def read_confidence(chart):
 
 def song_folders(root):
     try:
-        names = sorted(os.listdir(root), key=str.casefold)
+        with os.scandir(root) as it:        # is_dir() needs no stat call on Windows
+            names = [d.name for d in it if not d.name.startswith(".") and _is_dir(d)]
     except OSError:
         return []
-    return [os.path.join(root, n) for n in names
-            if not n.startswith(".") and os.path.isdir(os.path.join(root, n))]
+    return [os.path.join(root, n) for n in sorted(names, key=str.casefold)]
+
+
+def _is_dir(d):
+    try:
+        return d.is_dir()
+    except OSError:
+        return False
 
 
 def scan(root, progress=None):
@@ -149,7 +210,7 @@ def scan(root, progress=None):
     for i, f in enumerate(folders):
         if progress and i % 50 == 0:
             progress(i, len(folders))
-        out.append(read_song(f, issues))
+        out.append(read_song(f, issues, cached=True))
     return out
 
 

@@ -94,6 +94,13 @@ def apply(root, new_mode=None):
         sv = True
     except Exception:            # not installed, or an old version
         sv = False
+    if sv:
+        from .fasttheme import speed_up
+        try:
+            speed_up(root)       # same look, far fewer slow image draws on Windows
+        except Exception:
+            pass
+    else:
         style.theme_use("clam")
         style.configure(".", background=p["panel"], foreground=p["fg"],
                         fieldbackground=p["field"], bordercolor=p["line"],

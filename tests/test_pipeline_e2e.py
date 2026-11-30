@@ -396,3 +396,44 @@ def test_duet_option_stays_solo_when_one_voice(song):
     txt, logs = run(song, duet=True)
     assert any(m.startswith("Duet: the voices don't separate") for m in logs)
     assert "\nP1\n" not in open(txt, encoding="utf-8").read()
+
+
+def test_year_genre_looked_up_during_the_run_and_logged_at_the_same_step(song, monkeypatch):
+    """The online year/genre lookup starts with the run (it waits on the network)
+    and its answer and log lines arrive where they always did."""
+    import threading
+
+    from ultrastar.sources import songinfo
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_lookup(artist, title, log=lambda m: None):
+        started.set()
+        release.wait(5)
+        log("  (note: looked up)")
+        return {"year": "1999", "genre": "Pop", "source": "test"}
+    monkeypatch.setattr(songinfo, "lookup", slow_lookup)
+    real_pitch = pipeline.track_pitch
+
+    def pitch_waits_for_lookup(y, log):
+        assert started.wait(5), "the lookup should already be running"
+        release.set()
+        return real_pitch(y, log)
+    monkeypatch.setattr(pipeline, "track_pitch", pitch_waits_for_lookup)
+    txt, logs = run(song)
+    text = open(txt, encoding="utf-8").read()
+    assert "#YEAR:1999" in text and "#GENRE:Pop" in text
+    i = logs.index("  (note: looked up)")
+    assert logs[i + 1].startswith("  year 1999, genre Pop (test)")
+    assert any("Golden notes" in m for m in logs[:i])          # same place as before
+
+
+def test_year_genre_lookup_failure_is_only_a_note(song, monkeypatch):
+    from ultrastar.sources import songinfo
+
+    def broken(artist, title, log=lambda m: None):
+        raise OSError("offline")
+    monkeypatch.setattr(songinfo, "lookup", broken)
+    txt, logs = run(song)
+    assert "  (year/genre lookup skipped: offline)" in logs
+    assert os.path.isfile(txt)

@@ -89,3 +89,30 @@ def test_window_runs_without_audio_or_video(tmp_path):
         assert not w.alive
     finally:
         root.destroy()
+
+
+def test_paused_preview_is_not_redrawn_every_tick(tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        pytest.skip(f"no display: {e}")
+    root.withdraw()
+    try:
+        w = player.SongPreview(root, chart(tmp_path))
+        root.update()
+        drawn = []
+        real = w.draw
+        w.draw = lambda t: drawn.append(t) or real(t)
+        w.playing = False                    # paused at 0
+        w.tick()
+        w.tick()
+        assert len(drawn) <= 1               # the same picture: drawn at most once
+        n = len(drawn)
+        w.seek(1.1)                          # something changed: drawn again
+        w.tick()
+        assert len(drawn) == n + 1 and drawn[-1] == pytest.approx(1.1)
+        w.tick()
+        assert len(drawn) == n + 1
+        w.close()
+    finally:
+        root.destroy()
