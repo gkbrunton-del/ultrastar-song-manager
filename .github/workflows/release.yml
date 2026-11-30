@@ -1,0 +1,77 @@
+# Builds the Windows installer and the zip, and publishes them as a GitHub
+# release when a version tag is pushed:
+#     git tag v1.0.0
+#     git push origin v1.0.0
+# "Run workflow" on the Actions tab builds the same files without a release
+# (download them from the run's Artifacts) to try an installer first.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version number for a test build (no release is made)"
+        default: "0.0.0-test"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version number
+        id: v
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") { $v = $env:GITHUB_REF_NAME.TrimStart("v") }
+          else { $v = "${{ inputs.version }}" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Zip of the app (dev-only files are export-ignore in .gitattributes)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $zip = "dist/UltraStarSongManager-${{ steps.v.outputs.version }}.zip"
+          git archive --format=zip --prefix=UltraStarSongManager/ -o $zip HEAD
+          Expand-Archive $zip build
+
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" }
+          }
+          & $iscc "/DAppVersion=${{ steps.v.outputs.version }}" `
+                  "/DSrcDir=$PWD\build\UltraStarSongManager" "/DOutDir=$PWD\dist" `
+                  installer\UltraStarSongManager.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -File | Where-Object Name -ne "SHA256SUMS.txt" | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UltraStarSongManager-${{ steps.v.outputs.version }}
+          path: dist/*
+
+      - name: GitHub release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" (Get-ChildItem dist -File).FullName `
+            --title "UltraStar Song Manager ${{ steps.v.outputs.version }}" `
+            --notes-file installer/release-notes.md --generate-notes

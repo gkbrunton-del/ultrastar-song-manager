@@ -1,12 +1,16 @@
 @echo off
-rem Starts UltraStar Song Manager with its venv. Double-click for the GUI, or pass the
-rem usual options:  run.bat song.mp3 --preview   /   run.bat --edit chart.txt
+rem Starts UltraStar Song Manager.  Double-click for the app, or pass the usual
+rem options:  run.bat song.mp3 --preview   /   run.bat --edit chart.txt
+rem Uses the app's own .venv (made by Install.bat); else the venv named by
+rem USM_VENV, else %USERPROFILE%\venv (a hand-made developer venv).
 setlocal
 cd /d "%~dp0"
-set "VENV=C:\Users\Gordon\venv"
+set "VENV=%~dp0.venv"
+if not exist "%VENV%\Scripts\python.exe" if defined USM_VENV set "VENV=%USM_VENV%"
+if not exist "%VENV%\Scripts\python.exe" set "VENV=%USERPROFILE%\venv"
 if not exist "%VENV%\Scripts\python.exe" (
-  echo Can't find the Python venv at %VENV%
-  echo Create it as described in HANDOFF.md, or change VENV in run.bat.
+  echo UltraStar Song Manager isn't set up yet: its Python libraries are missing.
+  echo Double-click Install.bat in this folder ^(or run the Setup program again^).
   pause
   exit /b 1
 )

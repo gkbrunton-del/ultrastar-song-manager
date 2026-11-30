@@ -1,0 +1,75 @@
+# Exact versions the installer puts in .venv (tested together on Windows 10,
+# Python 3.11). torch/torchaudio are installed first from the PyTorch index that
+# fits the PC (CUDA 12.6 or CPU), and the NVIDIA libraries for Whisper on the GPU
+# come from requirements-gpu.txt, so neither is listed here.
+# Refresh after upgrading the dev venv:  python installer/make_lock.py
+
+anyio==4.16.0
+audioread==3.1.0
+av==18.1.1
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+cloudpickle==3.1.3
+colorama==0.4.6
+ctranslate2==4.9.1
+decorator==5.3.2
+demucs==4.1.0
+einops==0.8.2
+faster-whisper==1.2.1
+filelock==4.3.2
+flatbuffers==25.12.19
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.0
+httpcore2==2.16.2
+httpx2==2.16.2
+huggingface_hub==2.5.0
+idna==3.20
+Jinja2==3.1.6
+joblib==1.6.0
+julius==0.2.8
+lameenc==1.9.0
+lazy-loader==0.6
+librosa==0.11.0
+llvmlite==0.50.0
+MarkupSafe==3.0.4
+mpmath==1.3.0
+msgpack==1.2.4
+mutagen==1.48.1
+narwhals==2.29.0
+networkx==3.6.1
+numba==0.68.1
+numpy==2.4.6
+onnxruntime==1.32.0
+opencv-python==5.1.0.95
+packaging==26.4
+pillow==13.0.0
+platformdirs==4.14.9
+pooch==1.9.0
+protobuf==7.36.2
+pycparser==3.12
+pygame==2.6.1
+pyphen==0.18.1
+PyYAML==6.0.4
+requests==2.34.2
+safetensors==0.8.0
+scikit-learn==1.9.1
+scipy==1.17.1
+soundfile==0.14.0
+soxr==1.1.0
+sphn==0.2.1
+sv_ttk==2.6.1
+sympy==1.14.0
+threadpoolctl==3.8.0
+tokenizers==0.23.3
+tqdm==4.70.1
+truststore==0.10.5
+typing_extensions==4.16.0
+urllib3==2.8.0
+
+# not pinned: YouTube changes often, so the newest yt-dlp is always installed
+yt-dlp
+# ffmpeg for downloads when there is no system ffmpeg
+imageio-ffmpeg

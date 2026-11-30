@@ -1,0 +1,198 @@
+<#
+.SYNOPSIS
+  Sets up UltraStar Song Manager: a private Python 3.11 and every library it
+  needs, in the app's own folder. Nothing is installed system-wide.
+
+.DESCRIPTION
+  1. Gets uv (a fast Python installer, one small exe) into .tools\, unless uv
+     is already on the PATH.
+  2. Uses uv to download Python 3.11 into .tools\python and make .venv.
+  3. Installs PyTorch: the CUDA 12.6 build when the PC has an NVIDIA graphics
+     card with a recent enough driver (much faster), else the CPU build.
+  4. Installs the rest at the tested versions (installer\requirements-lock.txt).
+  5. Checks that the app's libraries load, and makes Start menu / Desktop
+     shortcuts (unless -NoShortcuts).
+
+  Run it again at any time to repair or update the libraries (yt-dlp, which
+  YouTube downloads depend on, is updated to the newest version each time).
+
+.PARAMETER Torch
+  auto (default): CUDA if an NVIDIA GPU is found, else CPU.  gpu / cpu: force.
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File installer\install.ps1
+  powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Torch cpu
+#>
+param(
+    [ValidateSet("auto", "gpu", "cpu")] [string] $Torch = "auto",
+    [switch] $NoShortcuts,
+    [switch] $FromSetup      # run by the Setup program: wait for a key on errors
+)
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"      # Invoke-WebRequest is very slow with it
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$App = Split-Path -Parent $PSScriptRoot
+$Tools = Join-Path $App ".tools"
+$Venv = Join-Path $App ".venv"
+$Py = Join-Path $Venv "Scripts\python.exe"
+$TorchVersion = "2.7.1"
+$CudaIndex = "https://download.pytorch.org/whl/cu126"
+$CpuIndex = "https://download.pytorch.org/whl/cpu"
+$MinDriver = [version]"528.33"   # oldest Windows driver for CUDA 12.x builds
+$MinVramMb = 2800                # Whisper 'medium' + Demucs fit in 3 GB
+
+function Say($text) { Write-Host $text -ForegroundColor Cyan }
+function Note($text) { Write-Host "  $text" }
+function Fail($text) {
+    Write-Host ""
+    Write-Host "Setup could not finish: $text" -ForegroundColor Red
+    Write-Host "Run Install.bat in $App to try again; the README's Troubleshooting section has more."
+    if ($FromSetup) { Write-Host ""; Read-Host "Press Enter to close this window" | Out-Null }
+    exit 1
+}
+
+function Find-Gpu {
+    # -> @{Name; Driver; VramMb} of the first NVIDIA GPU, or $null
+    $cmd = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+    if ($cmd) { $smi = $cmd.Source } else {
+        $smi = Join-Path $env:ProgramFiles "NVIDIA Corporation\NVSMI\nvidia-smi.exe"
+        if (-not (Test-Path $smi)) { return $null }
+    }
+    $ErrorActionPreference = "Continue"     # stderr from nvidia-smi is not fatal
+    try {
+        $line = & $smi --query-gpu=name,driver_version,memory.total `
+            --format=csv,noheader,nounits 2>$null | Select-Object -First 1
+    } catch { return $null }
+    if (-not $line) { return $null }
+    $f = $line -split ","
+    if ($f.Count -lt 3) { return $null }
+    try { $drv = [version]($f[1].Trim()) } catch { $drv = [version]"0.0" }
+    return @{ Name = $f[0].Trim(); Driver = $drv; VramMb = [int]($f[2].Trim()) }
+}
+
+function Get-Uv {
+    $onPath = Get-Command uv -ErrorAction SilentlyContinue
+    if ($onPath) { return $onPath.Source }
+    $uv = Join-Path $Tools "uv.exe"
+    if (Test-Path $uv) { return $uv }
+    New-Item -ItemType Directory -Force $Tools | Out-Null
+    $zip = Join-Path $Tools "uv.zip"
+    $url = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
+    Note "downloading uv from $url"
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+    Expand-Archive -Force $zip (Join-Path $Tools "uv-unpacked")
+    $exe = Get-ChildItem (Join-Path $Tools "uv-unpacked") -Recurse -Filter uv.exe | Select-Object -First 1
+    if (-not $exe) { Fail "the uv download had no uv.exe in it." }
+    Copy-Item $exe.FullName $uv -Force
+    Remove-Item -Recurse -Force $zip, (Join-Path $Tools "uv-unpacked")
+    return $uv
+}
+
+function Invoke-Uv([string[]] $UvArgs) {
+    & $script:Uv @UvArgs
+    if ($LASTEXITCODE -ne 0) { Fail "uv $($UvArgs -join ' ') failed (exit code $LASTEXITCODE)." }
+}
+
+function New-Shortcut($Path, $Target, $Arguments, $Icon) {
+    $sh = New-Object -ComObject WScript.Shell
+    $s = $sh.CreateShortcut($Path)
+    $s.TargetPath = $Target
+    $s.Arguments = $Arguments
+    $s.WorkingDirectory = $App
+    $s.WindowStyle = 7                     # the console starts minimised
+    if ($Icon) { $s.IconLocation = $Icon }
+    $s.Save()
+}
+
+try {
+    Write-Host ""
+    Write-Host "UltraStar Song Manager setup" -ForegroundColor White
+    Write-Host "Folder: $App"
+    if (-not [Environment]::Is64BitOperatingSystem) { Fail "a 64-bit Windows is needed." }
+
+    # everything uv downloads stays in the app folder, so removing it removes everything
+    $env:UV_PYTHON_INSTALL_DIR = Join-Path $Tools "python"
+    $env:UV_CACHE_DIR = Join-Path $Tools "cache"
+    $env:UV_LINK_MODE = "copy"
+    $env:UV_HTTP_TIMEOUT = "300"           # torch wheels are big
+
+    Say "[1/5] Getting uv..."
+    $script:Uv = Get-Uv
+    Note "using $script:Uv"
+
+    Say "[2/5] Python 3.11 and the app's private environment (.venv)..."
+    if (-not (Test-Path $Py)) {
+        Invoke-Uv @("venv", "--python", "3.11", "--python-preference", "only-managed", $Venv)
+    } else {
+        Note "already there"
+    }
+
+    Say "[3/5] PyTorch (used by Demucs vocal isolation and forced alignment)..."
+    $gpu = Find-Gpu
+    $useGpu = $false
+    if ($Torch -eq "gpu") {
+        $useGpu = $true
+    } elseif ($Torch -eq "auto" -and $gpu) {
+        Note "found $($gpu.Name), driver $($gpu.Driver), $($gpu.VramMb) MB"
+        if ($gpu.Driver -lt $MinDriver) {
+            Note "the NVIDIA driver is older than ${MinDriver}: using the CPU build."
+            Note "Update the driver (nvidia.com/drivers) and run Install.bat again for the faster GPU build."
+        } elseif ($gpu.VramMb -lt $MinVramMb) {
+            Note "this card has less than 3 GB of memory: using the CPU build."
+        } else {
+            $useGpu = $true
+        }
+    } elseif ($Torch -eq "auto") {
+        Note "no NVIDIA graphics card found: using the CPU build (works, but generating takes longer)."
+    }
+    $index = if ($useGpu) { $CudaIndex } else { $CpuIndex }
+    $build = if ($useGpu) { "CUDA 12.6 (GPU, about 2.5 GB download)" } else { "CPU (about 250 MB download)" }
+    Note "installing torch $TorchVersion, $build"
+    # --reinstall-package: switching between the GPU and CPU builds needs a real reinstall
+    Invoke-Uv @("pip", "install", "--python", $Py, "--index-url", $index,
+                "--reinstall-package", "torch", "--reinstall-package", "torchaudio",
+                "torch==$TorchVersion", "torchaudio==$TorchVersion")
+
+    Say "[4/5] The other libraries (Whisper, librosa, yt-dlp...)..."
+    Invoke-Uv @("pip", "install", "--python", $Py, "-r", (Join-Path $PSScriptRoot "requirements-lock.txt"))
+    Invoke-Uv @("pip", "install", "--python", $Py, "--upgrade", "yt-dlp")
+    if ($useGpu) {
+        Invoke-Uv @("pip", "install", "--python", $Py, "-r", (Join-Path $PSScriptRoot "requirements-gpu.txt"))
+    }
+
+    Say "[5/5] Checking..."
+    & $Py (Join-Path $PSScriptRoot "check_install.py")
+    if ($LASTEXITCODE -ne 0) { Fail "some libraries did not load (see above)." }
+    if ($useGpu) {
+        & $Py -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)"
+        if ($LASTEXITCODE -ne 0) {
+            Note "WARNING: the GPU build is installed but PyTorch can't use the card."
+            Note "The app still works on the CPU. Updating the NVIDIA driver usually fixes it."
+        }
+    }
+    # the downloaded wheels aren't needed once installed (native stderr must not
+    # count as an error here: Windows PowerShell turns redirected stderr into errors)
+    $ErrorActionPreference = "Continue"
+    & $script:Uv cache clean *> $null
+    $ErrorActionPreference = "Stop"
+
+    if (-not $NoShortcuts) {
+        $run = Join-Path $App "run.bat"
+        $icon = Join-Path $Venv "Scripts\pythonw.exe"
+        $menu = Join-Path ([Environment]::GetFolderPath("Programs")) "UltraStar Song Manager.lnk"
+        $desk = Join-Path ([Environment]::GetFolderPath("Desktop")) "UltraStar Song Manager.lnk"
+        New-Shortcut $menu $run "" $icon
+        New-Shortcut $desk $run "" $icon
+        Note "shortcuts: Start menu and Desktop"
+    }
+
+    Write-Host ""
+    Write-Host "Done. Start the app with run.bat or the UltraStar Song Manager shortcut." -ForegroundColor Green
+    Write-Host "The first song you generate downloads the speech and vocal models (about 2 GB, once)."
+    if ($FromSetup) { Start-Sleep -Seconds 3 }
+    exit 0
+} catch {
+    Fail $_.Exception.Message
+}

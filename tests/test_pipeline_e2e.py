@@ -92,6 +92,10 @@ def song(tmp_path, monkeypatch):
 
     monkeypatch.setattr(pipeline, "track_pitch", fake_pitch)
     monkeypatch.setattr(pipeline, "transcribe", fake_asr)
+    # the second, lyric-free listen to wordless parts would load the real Whisper
+    # model (minutes on a CPU, a 1.5 GB download on a fresh PC): it hears nothing
+    # in these synthetic tones, so "nah" fills them, as with the real model
+    monkeypatch.setattr(pipeline, "transcribe_clips", lambda *a, **k: [])
     monkeypatch.setattr(pipeline, "fetch_lyrics",
                         lambda *a, **k: pytest.fail("must stay offline"))
     out = tmp_path / "out"

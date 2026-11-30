@@ -1,0 +1,16 @@
+UltraStar Song Manager turns your songs into UltraStar karaoke charts (lyrics,
+timing and pitch), and keeps your karaoke library tidy.
+
+What Setup does
+- Copies the app to your user folder (no administrator rights needed).
+- Downloads a private copy of Python 3.11 and the libraries the app uses into the
+  app's folder. With an NVIDIA graphics card (3 GB or more, recent driver) this is
+  about 3 GB and makes generating several times faster; without one, about 1 GB.
+  A console window shows the progress. Nothing else on your PC is changed.
+- The first song you generate downloads the speech and vocal-separation models
+  (about 2 GB, once).
+
+You need
+- 64-bit Windows 10 or 11, an internet connection and about 6 GB of free space.
+
+Please only use songs and videos you have the right to use.

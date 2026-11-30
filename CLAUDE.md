@@ -8,7 +8,7 @@ history).
 ## Run
 
 ```
-run.bat [same options]                            # double-click: GUI with the venv active
+run.bat [same options]                            # double-click: GUI with the venv active (.venv from Install.bat, else %USERPROFILE%\venv)
 python ultrastar_song_manager.py                  # GUI (old name ultrastar_maker.py still works)
 python ultrastar_song_manager.py song.mp3 [options] # CLI (python -m ultrastar ... is the same)
 python ultrastar_song_manager.py --edit chart.txt [--ref Good.txt]  # Chart Editor (--preview works too)
@@ -44,6 +44,19 @@ The repo is `C:\dev\ultrastar_song_manager`. Output and working files go to the 
 `C:\dev\UltraStar Songs`, beside the repo (`core.DEFAULT_OUT`; an `UltraStar Songs/` inside
 the repo wins if present). That folder holds copyrighted songs, videos and lyrics: never
 commit it (.gitignore).
+
+## Release packaging (`installer/`, README.md)
+
+- Users get `UltraStarSongManager-Setup-<v>.exe` (Inno Setup, `installer/UltraStarSongManager.iss`, no admin) or
+  the zip; both run `installer/install.ps1` (also `Install.bat`): uv -> Python 3.11 in `.tools/`, `.venv/`, torch
+  2.7.1 from the cu126 index when `nvidia-smi` shows a driver >= 528.33 and >= 2.8 GB, else the CPU index; then
+  `installer/requirements-lock.txt` (pinned, from `installer/make_lock.py`) and, for the GPU, `requirements-gpu.txt`.
+  `run.bat` uses `.venv`, then `%USM_VENV%`, then `%USERPROFILE%\venv` (the dev venv).
+- `.github/workflows/release.yml`: a `v*` tag builds the Setup exe, the zip (`git archive`; dev files are
+  `export-ignore` in `.gitattributes`) and SHA256SUMS and makes the GitHub release; `tests.yml` runs the quick
+  suite on Windows with CPU torch. Keep `install.ps1`/`.bat` ASCII with CRLF (PowerShell 5.1); `tests/test_packaging.py`
+  checks the lock, the .iss file list and the scripts.
+- After upgrading libraries in the dev venv: `python run_tests.py full`, then `python installer/make_lock.py`.
 
 ## Module map (`ultrastar/`)
 
