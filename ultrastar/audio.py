@@ -27,7 +27,8 @@ def separate_vocals(mp3, workdir, log):
         cmd = [sys.executable, "-m", "demucs", "--two-stems=vocals", *extra,
                "-o", workdir, mp3]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True)
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
         except Exception as e:
             log(f"  Demucs could not start: {e}")
             return None

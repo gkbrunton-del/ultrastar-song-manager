@@ -43,6 +43,30 @@ def test_separate_vocals_gpu_failure_falls_back_to_cpu(tmp_path, monkeypatch):
     assert any("GPU failed" in m for m in logs)
 
 
+def test_separate_vocals_reads_demucs_output_as_utf8(tmp_path, monkeypatch):
+    # cp1252 can't decode some bytes in Demucs's progress output; read it as
+    # UTF-8 with errors replaced so the error text still reaches the log
+    monkeypatch.setattr(audio, "_torch_cuda_status", lambda: (True, "torch test"))
+    calls = []
+
+    def fake_run(cmd, **kw):
+        assert kw["encoding"] == "utf-8" and kw["errors"] == "replace"
+        calls.append(cmd)
+        if "cuda" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "progress � CUDA error")
+        out = tmp_path / "htdemucs" / "song"
+        out.mkdir(parents=True)
+        (out / "vocals.wav").write_bytes(b"RIFF")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(audio.subprocess, "run", fake_run)
+    logs = []
+    res = audio.separate_vocals("song.mp3", str(tmp_path), logs.append)
+    assert res and res.endswith("vocals.wav")
+    assert len(calls) == 2 and "cuda" in calls[0] and "cpu" in calls[1]
+    assert any("GPU failed" in m and "CUDA error" in m for m in logs)
+
+
 def test_separate_vocals_without_cuda_goes_straight_to_cpu(tmp_path, monkeypatch):
     monkeypatch.setattr(audio, "_torch_cuda_status", lambda: (False, "torch cpu"))
     calls = []
