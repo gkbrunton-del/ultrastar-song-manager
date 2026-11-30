@@ -35,20 +35,21 @@ def group_lines(notes):
     return out
 
 
-def mark_freestyle(notes, min_words=2):
-    """Lines made only of ad-libs (words Whisper heard that the lyrics don't
-    have: "Ah yeah, this is Black Clef", "One time", "Hey hey") become
-    freestyle notes (F): shown and sung along, but not scored, as people mark
-    them by hand (Killing Me Softly, Go West).  Filler for wordless singing
-    ("nah nah") is not an ad-lib.  A lone word ("A", "I'll", "woohoo!") is
-    left alone: in the hand-edited charts those were as often kept as sung
-    words the lyrics missed as deleted.  -> number of lines marked."""
+def mark_freestyle(notes):
+    """Only the official lyrics are scored: every ad-lib (a word Whisper heard
+    that the lyrics don't have: "Ah yeah, this is Black Clef", "One time", a
+    lone "yeah" inside a lyric line) becomes a freestyle note (F), shown and
+    sung along but not scored, as people mark them by hand (Killing Me
+    Softly, Go West).  Filler for wordless singing ("nah nah") is not an
+    ad-lib.  -> number of ad-lib words marked."""
     k = 0
     for ln in group_lines(notes):
-        if all(n.adlib for n in ln) and len(_words_of(ln)) >= min_words:
-            for n in ln:
-                n.kind = "F"
-            k += 1
+        ad = [n for n in ln if n.adlib]
+        for n in ad:
+            n.kind = "F"
+        if ad:
+            k += sum(1 for n in ad if n.text.startswith(" ") or n is ln[0]
+                     or not ln[ln.index(n) - 1].adlib)
     return k
 
 

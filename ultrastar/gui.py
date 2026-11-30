@@ -177,9 +177,9 @@ def build_editor(parent, root, app):
             ("Keep ad-libs", extrasv,
              "Keeps sung words Whisper heard that the lyrics leave out (yeah, oh, "
              "repeats)."),
-            ("Ad-lib lines as freestyle", freestylev,
-             "Lines made only of ad-libs become freestyle notes: shown and sung but "
-             "not scored."),
+            ("Ad-libs as freestyle", freestylev,
+             "Words that aren't in the official lyrics become freestyle notes: shown "
+             "and sung but not scored."),
             ("Fill wordless singing", fillv,
              "Adds notes for sung stretches with no words (ooh, la, nah), using what "
              "is heard there.\nNeeds Isolate vocals."),

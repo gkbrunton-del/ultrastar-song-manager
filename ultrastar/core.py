@@ -62,7 +62,7 @@ class Options:
     bpm: float = 0.0           # 0 = auto
     fetch_lyrics: bool = True  # look up lyrics online if no lyrics file given
     include_extras: bool = True  # keep sung words missing from the lyrics (ad-libs)
-    freestyle_adlibs: bool = True  # lines of only ad-libs -> freestyle (not scored)
+    freestyle_adlibs: bool = True  # words not in the lyrics -> freestyle (not scored)
     use_synced: bool = True      # use time-synced (LRC) lyrics when available
     snap_key: bool = True        # snap notes to the detected musical key
     force_align: bool = True     # re-time lyric words with wav2vec2 forced

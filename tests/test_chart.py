@@ -203,15 +203,18 @@ def _line(texts, line, t0, adlib, kind=":"):
     return out
 
 
-def test_mark_freestyle_only_lines_of_several_adlib_words():
+def test_mark_freestyle_every_word_not_in_the_lyrics():
+    # only the official lyrics are scored: ad-lib lines, lone ad-libs and an
+    # ad-lib inside a lyric line all become freestyle
     lyric = _line(["Strumming", "my", "pain"], 0, 0.0, False)
     rap = _line(["this", "is", "black", "clef"], 1, 10.0, True)       # Wyclef's intro
-    lone = _line(["woohoo!"], 2, 20.0, True)                           # kept as often as not
-    mixed = _line(["Killing", "me"], 3, 30.0, False) + _line(["yeah"], 3, 32.0, True)
-    notes = lyric + rap + lone + mixed
-    assert ch.mark_freestyle(notes) == 1
-    assert [n.kind for n in rap] == ["F"] * 4
-    assert all(n.kind == ":" for n in lyric + lone + mixed)
+    lone = _line(["woohoo!"], 2, 20.0, True)
+    sung = _line(["Killing", "me"], 3, 30.0, False)
+    yeah = _line(["yeah"], 3, 32.0, True)
+    notes = lyric + rap + lone + sung + yeah
+    assert ch.mark_freestyle(notes) == 6
+    assert all(n.kind == "F" for n in rap + lone + yeah)
+    assert all(n.kind == ":" for n in lyric + sung)
 
 
 def test_build_notes_marks_heard_extras_as_adlibs_but_not_filler():

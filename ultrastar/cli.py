@@ -30,7 +30,7 @@ def main():
     ap.add_argument("--no-demucs", action="store_true")
     ap.add_argument("--no-golden", action="store_true")
     ap.add_argument("--no-freestyle-adlibs", action="store_true",
-                    help="keep ad-lib-only lines as normal notes (default: freestyle, not scored)")
+                    help="keep words not in the lyrics (ad-libs) as normal notes (default: freestyle, not scored)")
     ap.add_argument("--coarse-notes", action="store_true",
                     help="old note shapes: one pitch per syllable under 0.9 s, no "
                          "earlier starts or longer line ends")

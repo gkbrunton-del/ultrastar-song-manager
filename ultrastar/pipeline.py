@@ -474,7 +474,7 @@ def generate(opts, log=print):
         if opts.freestyle_adlibs and lyric_lines:
             k = mark_freestyle(notes)
             if k:
-                log(f"  {k} ad-lib lines (words not in the lyrics) made freestyle")
+                log(f"  {k} ad-lib words (not in the lyrics) made freestyle")
         golden_fraction, learned = _learned(notes, opts, log)
         gap_s = notes[0].t0
         quantize(notes, gap_s, bpm)
