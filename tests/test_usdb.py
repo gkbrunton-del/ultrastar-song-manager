@@ -136,16 +136,35 @@ def test_requests_are_spaced_out():
 
 
 def test_saved_login_round_trip_and_forget():
+    from ultrastar import settings
     assert credentials.load_login("usdb") is None
     credentials.save_login("usdb", "me", "s3cret!")
     assert credentials.load_login("usdb") == ("me", "s3cret!")
-    from ultrastar import settings
-    stored = settings.get("usdb_login")
-    assert "s3cret" not in str(stored)
-    if credentials.protected():
-        assert stored["password"].startswith("dpapi:")
+    assert "s3cret" not in str(settings.get("usdb_login"))       # only in the vault
+    assert credentials.vault.items["UltraStarSongManager:usdb"] == ("me", "s3cret!")
     credentials.save_login("usdb", "", "")
     assert credentials.load_login("usdb") is None
+    assert not credentials.vault.items
+
+
+def test_password_gone_from_the_vault_means_no_login():
+    credentials.save_login("usdb", "me", "pw", validated=True)
+    credentials.vault.items.clear()                    # removed in Credential Manager
+    assert credentials.load_login("usdb") is None and not credentials.has_valid_login("usdb")
+
+
+def test_windows_credential_manager_round_trip():
+    real = credentials.WindowsVault()
+    if not real.available():
+        pytest.skip("Windows Credential Manager is only on Windows")
+    target = "UltraStarSongManager:test-" + os.urandom(4).hex()
+    try:
+        real.write(target, "me", "pässwörd!")
+        assert real.read(target) == ("me", "pässwörd!")
+    finally:
+        real.delete(target)
+    assert real.read(target) is None
+    real.delete(target)                                # deleting twice is fine
 
 
 def test_music_search_usdb_rows():

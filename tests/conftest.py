@@ -29,6 +29,31 @@ def _no_online_year_genre(monkeypatch):
                         lambda artist, title, log=None: {"year": "", "genre": "", "source": ""})
 
 
+class _MemoryVault:
+    """Stands in for Windows Credential Manager: tests never write to it."""
+
+    def __init__(self):
+        self.items = {}
+
+    def available(self):
+        return True
+
+    def write(self, target, user, password):
+        self.items[target] = (user, password)
+
+    def read(self, target):
+        return self.items.get(target)
+
+    def delete(self, target):
+        self.items.pop(target, None)
+
+
+@pytest.fixture(autouse=True)
+def _private_password_store(monkeypatch):
+    from ultrastar import credentials
+    monkeypatch.setattr(credentials, "vault", _MemoryVault())
+
+
 @pytest.fixture(autouse=True)
 def _no_online_lyrics_check(monkeypatch):
     """Downloads check the synced lyrics against the song length online

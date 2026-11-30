@@ -88,7 +88,7 @@ Read only the module you are changing; each file is small and self-contained.
 | `widgets.py` | Small shared Tk helpers: "?" help button, hover `Tooltip`, per-cell `tree_tooltip` | `help_button`, `Tooltip`, `tree_tooltip` |
 | `videoplayer.py` | Music Search > Watch: plays a YouTube video in an app window (yt-dlp `video.download` with `WATCH_FORMAT` into a small cache in the webcache folder, OpenCV picture + pygame sound, play/pause/stop/seek/volume/full screen) | `show_video`, `fetch`, `VideoWindow` |
 | `settings.py` | Remembered settings (library folder) in ~/.ultrastar_song_manager.json | `get`, `put` |
-| `credentials.py` | A saved site login (USDB) in the settings file, password encrypted for the Windows user (DPAPI; elsewhere only encoded) | `save_login`, `load_login`, `protected` |
+| `credentials.py` | A saved site login (USDB): username + "signed in" in the settings file, password in the user's Windows Credential Manager (generic credential `UltraStarSongManager:usdb`, advapi32 CredWriteW/CredReadW/CredDeleteW); `vault` is swapped for an in-memory store in tests (conftest) | `save_login`, `load_login`, `has_valid_login`, `WindowsVault` |
 | `worker.py` | Runs `generate` in a separate process so the GUI never freezes; Stop kills the process tree (incl. Demucs) | `Job.start/poll/stop`, `kill_tree` |
 | `cli.py` | argparse entry point | `main` |
 | `compare.py` | Generated vs validated chart metrics | `main`, `parse`, `words` |

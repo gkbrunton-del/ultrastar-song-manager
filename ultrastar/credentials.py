@@ -1,79 +1,111 @@
-"""A site login the user saves in the app (USDB), kept in the settings file
-like the Last.fm key, with the password encrypted for this Windows user
-(DPAPI, the store Windows Credential Manager uses): another account or
-another PC can't read it back.  Elsewhere (tests, other systems) it is only
-encoded, and `protected()` says so.  No Tk, no extra packages."""
-import base64
+"""A site login the user saves in the app (USDB).  The username and "it
+signed in" go in the settings file like the Last.fm key; the password goes
+into the user's Windows Credential Manager (Control Panel > Credential
+Manager > Windows Credentials, entry "UltraStarSongManager:usdb"), never
+into a file of ours.
+
+`vault` is the password store: Windows Credential Manager through advapi32
+(CredWriteW / CredReadW / CredDeleteW, no extra package).  Where there is no
+Credential Manager (not Windows), no password can be saved.  Tests swap in
+an in-memory store (conftest).  No Tk."""
 import ctypes
 import os
 
 from . import settings
 
-
-class _Blob(ctypes.Structure):
-    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
+TARGET = "UltraStarSongManager:{site}"
 
 
-def protected():
-    """True when passwords are encrypted (Windows DPAPI is there)."""
-    return os.name == "nt" and hasattr(ctypes, "windll")
+class _CREDENTIAL(ctypes.Structure):
+    _fields_ = [("Flags", ctypes.c_uint32), ("Type", ctypes.c_uint32),
+                ("TargetName", ctypes.c_wchar_p), ("Comment", ctypes.c_wchar_p),
+                ("LastWritten", ctypes.c_uint64), ("CredentialBlobSize", ctypes.c_uint32),
+                ("CredentialBlob", ctypes.POINTER(ctypes.c_char)),
+                ("Persist", ctypes.c_uint32), ("AttributeCount", ctypes.c_uint32),
+                ("Attributes", ctypes.c_void_p), ("TargetAlias", ctypes.c_wchar_p),
+                ("UserName", ctypes.c_wchar_p)]
 
 
-def _dpapi(data, encrypt):
-    crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
-    buf = ctypes.create_string_buffer(data, len(data))
-    src, out = _Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), _Blob()
-    fn = crypt32.CryptProtectData if encrypt else crypt32.CryptUnprotectData
-    if not fn(ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(out)):
-        raise OSError("Windows couldn't " + ("protect" if encrypt else "read") +
-                      " the saved password")
-    try:
-        return ctypes.string_at(out.pbData, out.cbData)
-    finally:
-        kernel32.LocalFree(out.pbData)
+CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE = 1, 2
+ERROR_NOT_FOUND = 1168
 
 
-def seal(text):
-    raw = text.encode("utf-8")
-    if protected():
-        return "dpapi:" + base64.b64encode(_dpapi(raw, True)).decode("ascii")
-    return "plain:" + base64.b64encode(raw).decode("ascii")
+class WindowsVault:
+    """The current Windows user's Credential Manager (generic credentials)."""
+
+    @staticmethod
+    def available():
+        return os.name == "nt" and hasattr(ctypes, "windll")
+
+    def write(self, target, user, password):
+        blob = password.encode("utf-16-le")
+        buf = ctypes.create_string_buffer(blob, len(blob))
+        cred = _CREDENTIAL(Type=CRED_TYPE_GENERIC, TargetName=target,
+                           Comment="UltraStar Song Manager", CredentialBlobSize=len(blob),
+                           CredentialBlob=ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)),
+                           Persist=CRED_PERSIST_LOCAL_MACHINE, UserName=user)
+        if not ctypes.windll.advapi32.CredWriteW(ctypes.byref(cred), 0):
+            raise OSError(f"Windows Credential Manager refused the password "
+                          f"(error {ctypes.GetLastError()})")
+
+    def read(self, target):
+        """-> (user, password) or None."""
+        p = ctypes.POINTER(_CREDENTIAL)()
+        if not ctypes.windll.advapi32.CredReadW(target, CRED_TYPE_GENERIC, 0, ctypes.byref(p)):
+            return None
+        try:
+            c = p.contents
+            pw = ctypes.string_at(c.CredentialBlob, c.CredentialBlobSize).decode("utf-16-le")
+            return c.UserName or "", pw
+        finally:
+            ctypes.windll.advapi32.CredFree(p)
+
+    def delete(self, target):
+        if not ctypes.windll.advapi32.CredDeleteW(target, CRED_TYPE_GENERIC, 0):
+            if ctypes.GetLastError() != ERROR_NOT_FOUND:
+                raise OSError("Windows Credential Manager couldn't remove the password")
 
 
-def unseal(token):
-    kind, _, b64 = (token or "").partition(":")
-    raw = base64.b64decode(b64.encode("ascii")) if b64 else b""
-    if kind == "dpapi":
-        return _dpapi(raw, False).decode("utf-8")
-    if kind == "plain":
-        return raw.decode("utf-8")
-    return ""
+vault = WindowsVault()
+
+
+def available():
+    """Can a password be saved here (Windows Credential Manager)?"""
+    return vault.available()
 
 
 def save_login(site, user, password, validated=False):
-    """Remember (user, password) for a site ("usdb"); blank user forgets it.
-    validated: the site accepted them (the app only saves a login that signed
-    in, and only then offers what needs it)."""
+    """Remember (user, password) for a site ("usdb"): the password in Windows
+    Credential Manager, the username in the settings file.  validated: the
+    site accepted them (the app only saves a login that signed in, and only
+    then offers what needs it).  A blank user forgets the login."""
+    target = TARGET.format(site=site)
     if not user:
         settings.put(f"{site}_login", None)
+        if available():
+            vault.delete(target)
         return
-    settings.put(f"{site}_login", {"user": user, "password": seal(password),
-                                   "validated": bool(validated)})
+    if not available():
+        raise OSError("no Windows Credential Manager here to keep the password in")
+    vault.write(target, user, password)
+    settings.put(f"{site}_login", {"user": user, "validated": bool(validated),
+                                   "store": "Windows Credential Manager"})
+
+
+def load_login(site):
+    """-> (user, password) or None (nothing saved, or the password is gone
+    from Credential Manager)."""
+    got = settings.get(f"{site}_login")
+    if not isinstance(got, dict) or not got.get("user") or not available():
+        return None
+    try:
+        cred = vault.read(TARGET.format(site=site))
+    except OSError:
+        return None
+    return (got["user"], cred[1]) if cred else None
 
 
 def has_valid_login(site):
     """A saved login the site accepted when it was entered."""
     got = settings.get(f"{site}_login")
     return isinstance(got, dict) and bool(got.get("validated")) and load_login(site) is not None
-
-
-def load_login(site):
-    """-> (user, password) or None.  A password that can't be decrypted any
-    more (another Windows user, a reinstalled PC) counts as no login."""
-    got = settings.get(f"{site}_login")
-    if not isinstance(got, dict) or not got.get("user"):
-        return None
-    try:
-        return got["user"], unseal(got.get("password", ""))
-    except (OSError, ValueError):
-        return None

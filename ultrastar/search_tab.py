@@ -49,8 +49,8 @@ SOURCES = (
     ("Charts on USDB (your login)", "usdb", False),    # listed once a login signed in
 )
 USDB_HELP = ("Your USDB (usdb.animux.de) login, the free account you download charts "
-             "with.\nThe password is kept encrypted for your Windows user in the app's "
-             "settings.\nLeave the username blank to forget the login.")
+             "with.\nThe password is kept in your Windows Credential Manager (entry "
+             "UltraStarSongManager:usdb).\nLeave the username blank to forget the login.")
 COUNTS = ("25", "50", "100", "200")
 LASTFM_HELP = ("Last.fm lists need a free API key:\n\n"
                "1. Open https://www.last.fm/api/account/create and sign in\n"
@@ -343,7 +343,11 @@ class SearchTab:
 
         def done(_):
             self.usdb_btn.state(["!disabled"])
-            save_login("usdb", user, pw, validated=True)
+            try:
+                save_login("usdb", user, pw, validated=True)
+            except OSError as err:
+                self.status.config(text=f"USDB login not saved: {err}")
+                return
             self.status.config(text=f"Signed in to USDB as {user}: the list 'Charts on "
                                     "USDB' is now under List.")
             self.usdb_login_changed()
