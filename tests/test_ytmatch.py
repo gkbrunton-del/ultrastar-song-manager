@@ -25,6 +25,16 @@ def test_official_video_beats_live_cover_karaoke_and_lyrics():
         "Wonderwall - Oasis (Acoustic Cover)", "Oasis - Wonderwall (Karaoke Version)")
 
 
+def test_official_in_the_title_is_preferred_over_an_unlabelled_upload():
+    # the official release is what the synced lyrics are timed to
+    cands = [cand("I Know Ur Girlfriend Hates Me", "Annie - Topic", 187, vid="topic"),
+             cand("Annie - I Know Ur Girlfriend Hates Me", "Annie", 187, vid="plain"),
+             cand("Annie - I Know Ur Girlfriend Hates Me (Official)", "Some Label", 195,
+                  vid="official")]
+    ranked = ytmatch.rank(cands, "Annie", "I Know Ur Girlfriend Hates Me", 187)
+    assert ranked[0]["id"] == "official"
+
+
 def test_words_in_the_song_title_are_not_penalised():
     cands = [cand("Oasis - Live Forever (Official Video)", "Oasis", 276),
              cand("Oasis - Some Might Say (Official Video)", "Oasis", 276)]

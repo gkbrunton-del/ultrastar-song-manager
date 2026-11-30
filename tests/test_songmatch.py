@@ -26,6 +26,18 @@ def test_have_maybe_and_missing():
     assert idx.lookup("Blur", "Wonderwall") == ("", "")
 
 
+def test_case_and_punctuation_differences_are_the_same_song():
+    idx = LibraryIndex(["Annie - I Know Ur Girlfriend Hates Me", "Oasis - Don't Look Back In Anger",
+                        "Weezer - Why_ (Bonus)", "Avril Lavigne - Sk8er Boi",
+                        "AC_DC - Back In Black"])
+    assert idx.lookup("ANNIE", "i know ur girlfriend hates me")[0] == "have"
+    assert idx.lookup("Oasis", "Dont Look Back in Anger")[0] == "have"
+    assert idx.lookup("Oasis", "Don’t Look Back In Anger")[0] == "have"
+    assert idx.lookup("Weezer", "Why?")[0] == "have"            # folder: ? -> _
+    assert idx.lookup("Avril Lavigne", "Sk8er-Boi")[0] == "have"
+    assert idx.lookup("AC/DC", "Back in Black")[0] == "have"
+
+
 def test_index_from_a_library_folder(tmp_path):
     for n in ("Oasis - Wonderwall", ".cache", "Blur - Song 2"):
         (tmp_path / n).mkdir()

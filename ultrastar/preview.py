@@ -109,6 +109,34 @@ def note_name(pitch):
     return f"{KEY_NAMES[midi % 12]}{midi // 12 - 1}"
 
 
+def shade(colour, f=0.45):
+    """Mix a #rrggbb colour with black (the faint border round each note)."""
+    r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+    return "#%02x%02x%02x" % tuple(int(c * (1 - f)) for c in (r, g, b))
+
+
+def matching_edges(mine, others):
+    """Smart guides: the beats where an edge being dragged lines up with an
+    edge (start or end) of another note.  mine/others: [(beat, note id)].
+    -> [(beat, my note id, other note id)]"""
+    at = {}
+    for b, nid in others:
+        at.setdefault(b, []).append(nid)
+    return [(b, mid, oid) for b, mid in mine for oid in at.get(b, ())]
+
+
+def magnet(mine, others, reach):
+    """The smallest shift (in beats, at most `reach`) that lines an edge
+    being dragged up with another note's edge; 0 when none is that close."""
+    best = 0
+    for b, _ in mine:
+        for o, _ in others:
+            dlt = o - b
+            if dlt and abs(dlt) <= reach and (not best or abs(dlt) < abs(best)):
+                best = dlt
+    return best
+
+
 def tint(colour, f=0.45):
     """Mix a #rrggbb colour with white (selected notes are drawn lighter)."""
     r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
@@ -118,7 +146,7 @@ def tint(colour, f=0.45):
 SNAPS = {"1 beat": 1, "2 beats": 2, "4 beats": 4, "8 beats": 8}
 KIND_KEYS = {"n": ":", "g": "*", "f": "F", "r": "R"}
 HELP = ("Click a note to select (Ctrl/Shift adds). Drag a note to move it; "
-        "Ctrl-drag drags out a copy. "
+        "Ctrl-drag (or press Ctrl while dragging) drags out a copy. "
         "drag its ends to change start/length. Drag on empty space to box-select; "
         "click empty space or the time ruler to seek. Double-click empty space "
         "to add a note, double-click a note to edit its text. Right-click for more.\n\n"
@@ -143,6 +171,7 @@ class ChartEditor:
     LANE = TEXT_ROWS * TEXT_ROW_H + 6
     clipboard = []               # copied notes, shared by all editor windows
     EDGE = 6                     # px at each end of a note that resize it
+    MAGNET_PX = 6                # an edge this close to another note's edge snaps to it
     DRAG_PX = 3                  # movement below this is a click
 
     def __init__(self, master, path, ref_path=None):
@@ -196,6 +225,8 @@ class ChartEditor:
         self.show_text = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="Lyrics", variable=self.show_text,
                         command=self.redraw, takefocus=False).pack(side="left", padx=8)
+        from .widgets import Tooltip
+        self.Tooltip = Tooltip
         self.time_lbl = ttk.Label(bar, text="0:00.0", width=8, font=(theme.FONT, 11, "bold"))
         self.time_lbl.pack(side="left")
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
@@ -206,10 +237,22 @@ class ChartEditor:
         self.split_btn = button(bar, "Split", self.split_selected)
         self.merge_btn = button(bar, "Merge", self.merge_selected)
         button(bar, "Replace filler...", self.replace_dialog)
-        ttk.Label(bar, text="Snap", style="Sub.TLabel").pack(side="left", padx=(6, 4))
+        button(bar, "?", self.show_help, width=3)
+        snap_lbl = ttk.Label(bar, text="Snap", style="Sub.TLabel")
+        snap_lbl.pack(side="left", padx=(6, 4))
         self.snap = tk.StringVar(value="1 beat")
-        ttk.Combobox(bar, textvariable=self.snap, values=list(SNAPS), width=7,
-                     state="readonly", takefocus=False).pack(side="left")
+        snap_box = ttk.Combobox(bar, textvariable=self.snap, values=list(SNAPS), width=7,
+                                state="readonly", takefocus=False)
+        snap_box.pack(side="left")
+        for w in (snap_lbl, snap_box):
+            Tooltip(w, "Grid for dragging and adding notes: moves and new notes land on "
+                    "whole steps of this many beats.\n1 beat is the finest; 4 or 8 keep "
+                    "notes on the music's main pulse.")
+        self.follow = tk.BooleanVar(value=True)
+        fol = ttk.Checkbutton(bar, text="Follow", variable=self.follow, takefocus=False)
+        fol.pack(side="left", padx=(8, 0))
+        Tooltip(fol, "While playing, select the note being sung so the Note fields "
+                "and the lyrics follow along.\nPause to edit that note.")
         self.save_btn = button(bar, "Save  (Ctrl+S)", self.save, style="Accent.TButton")
         self.save_btn.pack_configure(side="right", padx=0)
 
@@ -217,8 +260,7 @@ class ChartEditor:
             self.doc.read_only and "view only: " + self.doc.read_only) or
             "Space plays/pauses; click the ruler to seek; Ctrl+wheel zooms")
         self.info_lbl.pack(fill="x", padx=2)
-        self.line_lbl = ttk.Label(frame, text="", font=(theme.FONT, 14))
-        self.line_lbl.pack(fill="x", padx=2, pady=(0, 6))
+        self._build_song_row(frame)
 
         main = ttk.Frame(frame)
         main.pack(fill="both", expand=True)
@@ -238,7 +280,9 @@ class ChartEditor:
         self._build_menu()
         self.redraw()
         self.load_panel()
+        self.fill_lyrics()
         self.refresh_ui()
+        self.maximize()
 
         w, cv = self.win, self.cv
         w.bind("<space>", self._space)
@@ -260,11 +304,48 @@ class ChartEditor:
         cv.focus_set()
         self.tick()
 
+    # ---- song row (above the roll) -----------------------------------
+    def _build_song_row(self, parent):
+        tk, ttk = self.tk, self.ttk
+        Tooltip = self.Tooltip
+        r = ttk.Frame(parent)
+        r.pack(fill="x", padx=2, pady=(2, 6))
+        ttk.Label(r, text="Song", font=(self.theme.FONT, 11, "bold")).pack(side="left")
+        gl = ttk.Label(r, text="GAP (ms)")
+        gl.pack(side="left", padx=(12, 4))
+        self.v_gap = tk.StringVar()
+        gap = ttk.Spinbox(r, textvariable=self.v_gap, from_=-99999, to=9999999,
+                          increment=10, width=9, command=self.commit_gap)
+        gap.pack(side="left")
+        gap.bind("<Return>", lambda e: self.commit_gap())
+        gap.bind("<FocusOut>", lambda e: self.commit_gap())
+        gap_tip = ("GAP: milliseconds from the start of the mp3 to beat 0 of the chart.\n"
+                   "Changing it moves EVERY note earlier/later, e.g. when the whole song "
+                   "is out of step.\nTo move just one note, drag it: dragging before "
+                   "beat 0 lowers GAP on its own.")
+        for w in (gl, gap):
+            Tooltip(w, gap_tip)
+        self.gap_box = gap
+        bpm = ttk.Label(r, text=f"BPM {self.doc.tag('BPM')}", style="Sub.TLabel")
+        bpm.pack(side="left", padx=(10, 10))
+        Tooltip(bpm, "Beats per minute of the chart grid (one beat = 15/BPM seconds). "
+                "Fixed here.")
+        self.gap_first_btn = ttk.Button(r, text="GAP = first note", takefocus=False,
+                                        command=self.gap_to_first_note)
+        self.gap_first_btn.pack(side="left")
+        Tooltip(self.gap_first_btn,
+                "Tidy-up: makes the first note beat 0 by moving GAP to it. Nothing "
+                "moves in time;\nonly the beat numbers change. It does nothing when the "
+                "first note already is beat 0\n(charts made by the Generator always "
+                "start that way).")
+
     # ---- side panel ---------------------------------------------------
     def _build_panel(self, parent):
         tk, ttk = self.tk, self.ttk
-        pan = ttk.Frame(parent, width=250, padding=(10, 0, 0, 0))
+        Tooltip = self.Tooltip
+        pan = ttk.Frame(parent, width=330, padding=(10, 0, 0, 0))
         pan.pack(side="right", fill="y")
+        pan.grid_propagate(False)
         ttk.Label(pan, text="Note", font=(self.theme.FONT, 11, "bold")).grid(
             row=0, column=0, columnspan=3, sticky="w")
         self.sel_lbl = ttk.Label(pan, text="", style="Sub.TLabel")
@@ -272,17 +353,37 @@ class ChartEditor:
         self.v = {k: tk.StringVar() for k in ("kind", "beat", "length", "pitch", "text")}
         self.v_word, self.v_line = tk.BooleanVar(), tk.BooleanVar()
         self.fields = {}
+        tips = {
+            "kind": "Normal notes score by pitch; Golden ones score extra; Freestyle "
+                    "is sung but not scored;\nRap scores the timing only (no pitch). "
+                    "Keys: N G F R.",
+            "beat": "Where the note starts, in beats from GAP. Left/Right arrows nudge "
+                    "it; dragging works too.",
+            "length": "How long the note is held, in beats (seconds shown beside). "
+                      "Shift+Left/Right changes it.",
+            "pitch": "Semitones; 0 is C3. Up/Down arrows change it (Shift: an octave).",
+            "text": "The syllable sung on this note. ~ continues the previous syllable "
+                    "on a new pitch.",
+            "word": "Ticked: this syllable starts a new word (a space before it in the "
+                    "lyrics).\nUnticked: it joins on to the syllable before it.",
+            "line": "Ticked: the lyric line breaks here, so this note starts the next "
+                    "line on screen.",
+        }
 
-        def row(r, label, widget, extra=None):
-            ttk.Label(pan, text=label).grid(row=r, column=0, sticky="w", pady=2)
+        def row(r, label, widget, extra=None, key=None):
+            lbl = ttk.Label(pan, text=label)
+            lbl.grid(row=r, column=0, sticky="w", pady=2)
             widget.grid(row=r, column=1, sticky="we", pady=2)
             if extra is not None:
                 extra.grid(row=r, column=2, sticky="w", padx=(6, 0))
+            if key:
+                for w in (lbl, widget):
+                    Tooltip(w, tips[key])
         kinds = [f"{name} ({k})" for k, name in KINDS.items()]
         cb = ttk.Combobox(pan, textvariable=self.v["kind"], values=kinds, width=14,
                           state="readonly")
         cb.bind("<<ComboboxSelected>>", lambda e: self.commit_panel())
-        row(2, "Type", cb)
+        row(2, "Type", cb, key="kind")
         self.fields["kind"] = cb
         for r, (k, label, lo) in enumerate((("beat", "Start beat", -99999), ("length", "Length", 1),
                                             ("pitch", "Pitch", -60)), start=3):
@@ -296,48 +397,149 @@ class ChartEditor:
                 self.pitch_lbl = extra = ttk.Label(pan, text="", width=5, style="Sub.TLabel")
             elif k == "length":
                 self.len_lbl = extra = ttk.Label(pan, text="", width=7, style="Sub.TLabel")
-            row(r, label, sb, extra)
+            row(r, label, sb, extra, key=k)
         en = ttk.Entry(pan, textvariable=self.v["text"], width=16)
         en.bind("<Return>", lambda e: (self.commit_panel(), self.cv.focus_set()))
         en.bind("<FocusOut>", lambda e: self.commit_panel())
         en.bind("<Escape>", lambda e: (self.load_panel(), self.cv.focus_set()))
-        row(6, "Syllable", en)
+        row(6, "Syllable", en, key="text")
         self.fields["text"] = en
         for r, (var, text, key) in enumerate(((self.v_word, "Starts a new word", "word"),
                                               (self.v_line, "Starts a new line", "line")),
                                              start=7):
             c = ttk.Checkbutton(pan, text=text, variable=var, command=self.commit_panel)
             c.grid(row=r, column=0, columnspan=3, sticky="w", pady=1)
+            Tooltip(c, tips[key])
             self.fields[key] = c
         self.time_info = ttk.Label(pan, text="", style="Sub.TLabel")
         self.time_info.grid(row=9, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
         ttk.Separator(pan).grid(row=10, column=0, columnspan=3, sticky="we", pady=10)
-        ttk.Label(pan, text="Song", font=(self.theme.FONT, 11, "bold")).grid(
-            row=11, column=0, columnspan=3, sticky="w")
-        self.v_gap = tk.StringVar()
-        gap = ttk.Spinbox(pan, textvariable=self.v_gap, from_=-99999, to=9999999,
-                          increment=10, width=8, command=self.commit_gap)
-        gap.bind("<Return>", lambda e: self.commit_gap())
-        gap.bind("<FocusOut>", lambda e: self.commit_gap())
-        row(12, "GAP (ms)", gap, ttk.Label(pan, text=f"BPM {self.doc.tag('BPM')}",
-                                           style="Sub.TLabel"))
-        self.gap_box = gap
-        self.gap_first_btn = ttk.Button(pan, text="GAP = first note", takefocus=False,
-                                        command=self.gap_to_first_note)
-        self.gap_first_btn.grid(row=13, column=0, columnspan=3, sticky="w", pady=(4, 2))
-        ttk.Label(pan, text="Changing GAP moves every note. To start one\n"
-                  "note earlier, drag it left: GAP follows on its own.",
-                  style="Sub.TLabel", justify="left").grid(
-            row=14, column=0, columnspan=3, sticky="w")
-        ttk.Separator(pan).grid(row=15, column=0, columnspan=3, sticky="we", pady=10)
-        ttk.Label(pan, text="Drag notes to move, drag their ends to resize,\n"
-                  "double-click to add, right-click for more.", style="Sub.TLabel",
-                  justify="left").grid(row=16, column=0, columnspan=3, sticky="nw")
-        ttk.Button(pan, text="Mouse & keyboard help", takefocus=False,
-                   command=self.show_help).grid(row=17, column=0, columnspan=3,
-                                                sticky="w", pady=(6, 0))
+        lyr = ttk.Label(pan, text="Lyrics", font=(self.theme.FONT, 11, "bold"))
+        lyr.grid(row=11, column=0, columnspan=3, sticky="w")
+        Tooltip(lyr, "The lyrics as Preview Song shows them, line by line. The sung "
+                "part lights up while playing;\nthe selected note is underlined. "
+                "Click a syllable to select its note.")
+        box = ttk.Frame(pan)
+        box.grid(row=12, column=0, columnspan=3, sticky="nsew", pady=(4, 0))
+        pan.rowconfigure(12, weight=1)
         pan.columnconfigure(1, weight=1)
+        self.lyr = tk.Text(box, wrap="word", width=30, height=10, cursor="arrow",
+                           font=(self.theme.FONT, 11), borderwidth=0, padx=8, pady=6,
+                           spacing1=2, spacing3=6)
+        lsb = ttk.Scrollbar(box, orient="vertical", command=self.lyr.yview)
+        self.lyr.configure(yscrollcommand=lsb.set)
+        lsb.pack(side="right", fill="y")
+        self.lyr.pack(side="left", fill="both", expand=True)
+        self.theme.style_text(self.lyr)
+        self.lyr.configure(font=(self.theme.FONT, 11))    # like Preview Song, not monospace
+        self.lyr.tag_configure("center", justify="center")
+        self.lyr.bind("<Button-1>", self._lyric_click)
+        self.lyr.config(state="disabled")
+        self._lyr_now = None
+
+    # ---- lyrics panel ---------------------------------------------------
+    def lyric_lines(self):
+        """The chart's lyrics as Preview Song lays them out: one list per line
+        (a line starts at each line break), of (note id, text shown)."""
+        lines = []
+        for i, n in enumerate(self.doc.notes):
+            if not lines or self.doc.break_beat(i) is not None:
+                lines.append([])
+            txt = n["text"]
+            if txt.strip() in ("~", "-"):
+                txt = ""                      # a held note adds no text
+            if not lines[-1] or not any(t for _i, t in lines[-1]):
+                txt = txt.lstrip()            # no space at the start of a line
+            lines[-1].append((n["id"], txt))
+        return lines
+
+    def fill_lyrics(self):
+        """(Re)write the lyrics panel; called after every edit."""
+        t = self.lyr
+        p = self.theme.palette()
+        t.config(state="normal")
+        t.delete("1.0", "end")
+        self._lyr_line_of = {}
+        for k, line in enumerate(self.lyric_lines()):
+            for nid, txt in line:
+                t.insert("end", txt, ("center", f"n{nid}"))
+                self._lyr_line_of[nid] = k
+            t.insert("end", "\n", ("center",))
+        t.tag_configure("sung", foreground=p.get("accent", "#5ad1ff"))
+        t.tag_configure("now", foreground=p.get("gold", "#ffd54a"))
+        t.tag_configure("cur", background=p.get("line", "#333333"))
+        t.tag_configure("sel", underline=True)
+        t.tag_raise("sel")
+        t.config(state="disabled")
+        self._lyr_now = None
+        self.paint_lyrics(self.position(), force=True)
+
+    def note_at(self, t):
+        """The note being sung at t seconds (else the last one started), or None."""
+        cur = None
+        for n in self.doc.notes:
+            if self.doc.to_sec(n["beat"]) <= t:
+                cur = n
+            else:
+                break
+        return cur
+
+    def paint_lyrics(self, t, force=False):
+        """Light up what has been sung (like Preview Song) and the line being
+        sung; underline the selected notes."""
+        txt = self.lyr
+        n = self.note_at(t)
+        key = (n["id"] if n else None, frozenset(self.sel))
+        if key == self._lyr_now and not force:
+            return
+        self._lyr_now = key
+        for tag in ("sung", "now", "cur", "sel"):
+            txt.tag_remove(tag, "1.0", "end")
+        if n is not None:
+            rng = txt.tag_ranges(f"n{n['id']}")
+            if rng:
+                txt.tag_add("sung", "1.0", rng[0])
+                txt.tag_add("now", rng[0], rng[1])
+                line = rng[0].string.split(".")[0]
+                txt.tag_add("cur", f"{line}.0", f"{line}.end+1c")
+                if self.playing:
+                    txt.see(rng[0])
+            else:                                 # a held note: everything before it
+                i = self.doc.index(n["id"])
+                prev = next((m for m in reversed(self.doc.notes[:i + 1])
+                             if txt.tag_ranges(f"n{m['id']}")), None)
+                if prev is not None:
+                    r = txt.tag_ranges(f"n{prev['id']}")
+                    txt.tag_add("sung", "1.0", r[1])
+        for nid in self.sel:
+            rng = txt.tag_ranges(f"n{nid}")
+            if rng:
+                txt.tag_add("sel", rng[0], rng[1])
+
+    def _lyric_click(self, e):
+        idx = self.lyr.index(f"@{e.x},{e.y}")
+        for tag in self.lyr.tag_names(idx):
+            if tag.startswith("n") and tag[1:].isdigit():
+                nid = int(tag[1:])
+                self.commit_panel()
+                self.select([nid])
+                n = self.doc.by_id(nid)
+                self.scroll_to(self.doc.to_sec(n["beat"]))
+                if not self.playing:
+                    self.seek(self.doc.to_sec(n["beat"]))
+                break
+        return "break"
+
+    def maximize(self):
+        """Open using the whole screen: editing wants the room."""
+        try:
+            self.win.state("zoomed")                    # Windows, macOS
+        except self.tk.TclError:
+            try:
+                self.win.attributes("-zoomed", True)    # X11
+            except self.tk.TclError:
+                pass
 
     def show_help(self):
         from tkinter import messagebox
@@ -425,8 +627,15 @@ class ChartEditor:
     def gap_to_first_note(self):
         """GAP = the first note's time; no note moves."""
         self.commit_panel()
-        if self.editable() and self.doc.gap_to_first_note():
+        if not self.editable():
+            return
+        if self.doc.gap_to_first_note():
             self.after_edit()
+            self.info_lbl.config(text=f"GAP is now {self.doc.gap_ms:g} ms: the first note "
+                                      "is beat 0. No note moved in time.")
+        else:
+            self.info_lbl.config(text="Nothing to do: the first note already starts at "
+                                      "beat 0 (GAP is already at the first note).")
 
     def commit_gap(self):
         if self._loading or self.doc.read_only:
@@ -516,6 +725,7 @@ class ChartEditor:
         self.paint_selection()
         self.load_panel()
         self.refresh_ui()
+        self.paint_lyrics(self.position())
 
     def step_selection(self, d):
         notes = self.doc.notes
@@ -545,10 +755,14 @@ class ChartEditor:
         c = self.GOLD if kind in "*G" else self.FREE if kind in "FR" else self.NOTE
         return tint(c) if selected else c
 
+    def border(self, kind):
+        """Faint outline so notes that touch still read as separate notes."""
+        return shade(self.fill(kind), 0.45)
+
     def paint_selection(self):
         for x0, y0, x1, y1, nid in self._rects:
             on, n = nid in self.sel, self.doc.by_id(nid)
-            self.cv.itemconfigure(f"n{nid}", outline=self.SEL if on else "",
+            self.cv.itemconfigure(f"n{nid}", outline=self.SEL if on else self.border(n["kind"]),
                                   width=2 if on else 1, fill=self.fill(n["kind"], on))
 
     # ---- mouse --------------------------------------------------------
@@ -585,7 +799,7 @@ class ChartEditor:
         self.press(*self._xy(e), ctrl=bool(e.state & 0x4), shift=bool(e.state & 0x1))
 
     def _motion(self, e):
-        self.drag(*self._xy(e))
+        self.drag(*self._xy(e), ctrl=bool(e.state & 0x4))
 
     def _release(self, e):
         self.release(*self._xy(e))
@@ -615,10 +829,12 @@ class ChartEditor:
         self._drag = dict(mode=zone, x0=cx, y0=cy, nid=nid, orig=orig, moved=False,
                           collapse=collapse)
 
-    def drag(self, cx, cy):
+    def drag(self, cx, cy, ctrl=False):
         d = self._drag
         if not d:
             return
+        if ctrl and d["moved"] and d["mode"] == "move" and not d.get("copied"):
+            self.copy_mid_drag(d)              # Ctrl pressed while moving: duplicate
         if not d["moved"]:
             if abs(cx - d["x0"]) < self.DRAG_PX and abs(cy - d["y0"]) < self.DRAG_PX:
                 return
@@ -658,9 +874,63 @@ class ChartEditor:
                 start = self.beat_at(cx) if snap > 1 else o["beat"] + db
                 start = max(self.doc.min_beat(), min(start, end - 1))
                 n["beat"], n["length"] = start, end - start
+        self.smart_guides(d, ppb, snap)
         for i in d["orig"]:
             self._place(self.doc.by_id(i))
         self.show_drag_info(self.doc.by_id(d["nid"]))
+
+    def _edges(self, d):
+        """(the dragged edges, every other note's edges) as [(beat, note id)]."""
+        moving = [self.doc.by_id(i) for i in d["orig"]]
+        if d["mode"] == "move":
+            mine = [(n["beat"], n["id"]) for n in moving] +                 [(n["beat"] + n["length"], n["id"]) for n in moving]
+        else:
+            n = self.doc.by_id(d["nid"])
+            mine = [((n["beat"] + n["length"]) if d["mode"] == "right" else n["beat"],
+                     n["id"])]
+        others = [(n["beat"], n["id"]) for n in self.doc.notes if n["id"] not in d["orig"]]
+        others += [(n["beat"] + n["length"], n["id"]) for n in self.doc.notes
+                   if n["id"] not in d["orig"]]
+        return mine, others
+
+    def smart_guides(self, d, ppb, snap):
+        """Like PowerPoint's guides: an edge dragged near another note's start
+        or end snaps to it (1-beat snap only), and a line joins edges that
+        line up, across pitches."""
+        self.cv.delete("guide")
+        mine, others = self._edges(d)
+        if snap == 1:
+            shift = magnet(mine, others, max(1, int(self.MAGNET_PX / max(ppb, 1e-6))))
+            if shift and self.MAGNET_PX >= abs(shift) * ppb:
+                if d["mode"] == "move":
+                    lo = self.doc.min_beat() - min(self.doc.by_id(i)["beat"] for i in d["orig"])
+                    shift = max(shift, lo)
+                    for i in d["orig"]:
+                        n = self.doc.by_id(i)
+                        n["beat"] += shift
+                        if n["br"] is not None:
+                            n["br"] += shift
+                else:
+                    n = self.doc.by_id(d["nid"])
+                    if d["mode"] == "right":
+                        n["length"] = max(1, n["length"] + shift)
+                    else:
+                        end = n["beat"] + n["length"]
+                        start = max(self.doc.min_beat(), min(n["beat"] + shift, end - 1))
+                        n["beat"], n["length"] = start, end - start
+                mine, others = self._edges(d)
+        d["guides"] = matching_edges(mine, others)
+        for beat, mid, oid in d["guides"]:
+            a, b = self.doc.by_id(mid), self.doc.by_id(oid)
+            x = self.doc.to_sec(beat) * self.pps
+            ys = [self.TOP + (self.pmax - n["pitch"]) * self.row_h for n in (a, b)]
+            y0, y1 = min(ys) - 4, max(ys) + self.row_h + 4
+            self.cv.create_line(x, y0, x, y1, fill=self.GUIDE, width=2, dash=(4, 2),
+                                tags="guide")
+            for y in ys:
+                self.cv.create_oval(x - 3, y + self.row_h / 2 - 3, x + 3,
+                                    y + self.row_h / 2 + 3, fill=self.GUIDE, outline="",
+                                    tags="guide")
 
     def start_copy_drag(self, d):
         """Ctrl-drag: copies of the selection (plus the grabbed note) are made
@@ -678,6 +948,23 @@ class ChartEditor:
         d.update(mode="move", nid=mapping[d["nid"]], copied=True,
                  orig={i: dict(self.doc.by_id(i)) for i in new})
 
+    def copy_mid_drag(self, d):
+        """Ctrl pressed during a move: the moved notes go back where they were
+        and copies of them carry on with the drag (one undo step, as before)."""
+        for i, o in d["orig"].items():
+            self.doc.by_id(i).update(beat=o["beat"], length=o["length"], pitch=o["pitch"],
+                                     br=o["br"])
+        order = [n["id"] for n in self.doc.notes if n["id"] in d["orig"]]
+        first = min(o["beat"] for o in d["orig"].values())
+        new = self.doc.paste(self.doc.copy(set(order)), first, checkpoint=False)
+        mapping = dict(zip(order, new))
+        self.sel = set(new)
+        self.song = self.doc.song()
+        self.redraw()
+        d.update(nid=mapping[d["nid"]], copied=True,
+                 orig={i: dict(self.doc.by_id(i)) for i in new})
+        self.info_lbl.config(text="Ctrl: dragging a copy; the originals stay put")
+
     def _place(self, n):
         """Move one note's rectangle (fast path while dragging)."""
         y = self.TOP + (self.pmax - n["pitch"]) * self.row_h
@@ -692,6 +979,7 @@ class ChartEditor:
 
     def release(self, cx, cy):
         d, self._drag = self._drag, None
+        self.cv.delete("guide")
         if not d:
             return
         if d["mode"] == "box":
@@ -966,6 +1254,7 @@ class ChartEditor:
         self.duration = max(self.duration, self.song["end"] + 2.0)
         self.redraw()
         self.load_panel()
+        self.fill_lyrics()
         self.refresh_ui()
 
     def refresh_ui(self):
@@ -1139,7 +1428,7 @@ class ChartEditor:
                                                   self.pmin, self.pmax, self.TOP):
             on = n["id"] in self.sel
             cv.create_rectangle(x0, y0, x1, y1, fill=self.fill(n["kind"], on),
-                                outline=self.SEL if on else "",
+                                outline=self.SEL if on else self.border(n["kind"]),
                                 width=2 if on else 1, tags=("note", f"n{n['id']}"))
             if n["kind"] in "RG":                  # rap: hatched so it reads apart
                 cv.create_line(x0, y1, x1, y0, fill=self.BG, tags=("note-mark",))
@@ -1154,6 +1443,7 @@ class ChartEditor:
         self.NOTE, self.GOLD, self.FREE, self.REF = p["note"], p["gold"], p["free"], p["ref"]
         self.CUR, self.CUT, self.TICK, self.MUTED = p["cursor"], p["cut"], p["tick"], p["muted"]
         self.LINE, self.SEL = p["line"], p["fg"]
+        self.GUIDE = "#ff4fd8"                    # smart guides: stands out on any note
 
     def layout_text(self):
         """Choose how lyrics are shown at this zoom: syllables when there is
@@ -1198,15 +1488,15 @@ class ChartEditor:
         x = t * self.pps
         self.cv.coords(self.cursor, x, 0, x, H)
         self.time_lbl.config(text=f"{int(t) // 60}:{t % 60:04.1f}")
-        for s, e, text in self.song["lines"]:
-            if s - 0.3 <= t <= e + 0.3:
-                self.line_lbl.config(text=text)
-                break
+        if hasattr(self, "_lyr_line_of"):
+            self.paint_lyrics(t)
 
     def tick(self):
         if not self.alive:
             return
         t = self.position()
+        if self.playing and not self._drag:
+            self.follow_playback(t)
         self.draw_cursor(t)
         if self.playing and not self._drag:      # don't scroll under a drag
             total = self.duration * self.pps
@@ -1215,6 +1505,20 @@ class ChartEditor:
             if x > right - 80 or x < left:
                 self.cv.xview_moveto(max(0.0, (x - 120) / total))
         self.win.after(40, self.tick)
+
+    def follow_playback(self, t):
+        """Follow: select the note being sung, so the Note fields show it."""
+        if not self.follow.get():
+            return
+        focus = self.win.focus_get()
+        if isinstance(focus, (self.ttk.Entry, self.tk.Entry)):   # typing in a field
+            return
+        n = self.note_at(t)
+        if n is not None and self.sel != {n["id"]}:
+            self.sel = {n["id"]}
+            self.paint_selection()
+            self.load_panel()
+            self.refresh_ui()
 
     def _destroyed(self, e):
         if e.widget is self.win and self.alive:

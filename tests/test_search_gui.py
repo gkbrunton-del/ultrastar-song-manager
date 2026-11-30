@@ -197,3 +197,53 @@ def test_year_and_a_genre_tag_go_with_the_song(ms, monkeypatch):
     t.search()
     assert t.rows[0]["genre"] == ""
 
+
+
+def test_a_new_list_shows_its_first_song_and_hover_names_the_library_song(ms):
+    t = ms.tab
+    t.background.set(False)
+    t.search()
+    t.tree.yview_moveto(1.0)
+    t.search()                                         # another list
+    assert t.tree.yview()[0] == 0.0
+    owned = t.rows[0]
+    assert t.tooltip(str(owned["key"]), "library") == "In your library as:\nOasis - Wonderwall"
+    assert t.tooltip(str(t.rows[1]["key"]), "library") == ""
+
+
+def test_filter_syntax_in_music_search(ms):
+    t = ms.tab
+    t.background.set(False)
+    t.search()
+    t.filter.set("library=no year=1995")
+    assert list(shown(t)) == ["Common People"]
+    t.filter.set("year>=1997")
+    assert list(shown(t)) == ["Song 2"]
+
+
+def test_watch_plays_in_the_app_and_library_songs_go_to_the_generator(ms, monkeypatch):
+    from ultrastar import videoplayer
+    t = ms.tab
+    t.background.set(False)
+    t.search()
+    played = []
+    monkeypatch.setattr(videoplayer, "show_video", lambda app, url, title="":
+                        played.append((url, title)))
+    r = t.rows[1]
+    t.tree.selection_set(str(r["key"]))
+    ms.root.update()
+    assert pump(ms.root, lambda: r["match"] is not None)
+    t.update_buttons()
+    assert t.watch_btn.cget("text") == "Watch" and not hasattr(t, "yts_btn")
+    t.watch()
+    assert played == [("https://www.youtube.com/watch?v=Song", "Blur - Song 2")]
+    # Oasis - Wonderwall is in the library: Add to Generator Queue sends it
+    (ms.lib / "Oasis - Wonderwall" / "Oasis - Wonderwall.mp3").write_bytes(b"m")
+    gen = []
+    t.app.generate = lambda e, show=True: gen.append(e.name) or True
+    t.tree.selection_set(str(t.rows[0]["key"]))
+    ms.root.update()
+    t.update_buttons()
+    assert str(t.genq_btn.cget("state")) == "normal"
+    t.add_to_generator()
+    assert gen == ["Oasis - Wonderwall"]

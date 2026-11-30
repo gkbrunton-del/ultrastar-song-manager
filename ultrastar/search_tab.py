@@ -6,11 +6,32 @@ Songs already in the library are greyed out; "maybe" matches are gold.
 Videos are found for a song when it is clicked (straight away) and, with
 "Find videos in the background" on, for the rest one at a time; every match
 is cached, so a list opened again is instant."""
-import webbrowser
+import os
 
 from . import settings
+from .filterexpr import Filter, help_text
 from .songmatch import LibraryIndex
 from .sources import charts, ytmatch
+
+FIELDS = {
+    "artist": (lambda r: r["artist"], "the artist"),
+    "title": (lambda r: r["title"], "the song title"),
+    "year": (lambda r: r.get("year", ""), "year (year= finds songs without one)"),
+    "genre": (lambda r: r.get("genre", ""), "genre (Last.fm tag lists)"),
+    "rank": (lambda r: str(r.get("rank", "")), "position in the list, e.g. rank<=10"),
+    "library": (lambda r: {"have": "yes", "maybe": "maybe"}.get(r["own"], "no"),
+                "yes / maybe / no: already in your library"),
+    "queued": (lambda r: bool(r["queued"]), "yes / no: in the Downloads queue"),
+    "video": (lambda r: (r["match"] or {}).get("title", ""),
+              "the YouTube video's title (video= : none found yet)"),
+    "channel": (lambda r: (r["match"] or {}).get("channel", ""), "the video's channel"),
+}
+FILTER_HELP = help_text([(k, v[1]) for k, v in FIELDS.items()]) + \
+    "\n\nExamples:  library=no  year=1990-1994  video=official  rank<=20"
+
+
+def _hay(r):
+    return f"{r['artist']} {r['title']} {r.get('year', '')} {r.get('genre', '')}"
 
 COLS = (("rank", "#", 44), ("artist", "Artist", 170), ("title", "Title", 220),
         ("year", "Year", 54), ("library", "Library", 170),
@@ -129,7 +150,10 @@ class SearchTab:
         ttk.Label(opts, text="Filter").pack(side="left")
         self.filter = tk.StringVar()
         self.filter.trace_add("write", lambda *a: self.refill())
-        ttk.Entry(opts, textvariable=self.filter, width=24).pack(side="left", padx=(8, 14))
+        ttk.Entry(opts, textvariable=self.filter, width=24).pack(side="left", padx=(8, 0))
+        from .widgets import help_button, tree_tooltip
+        help_button(opts, "Music Search filter", FILTER_HELP).pack(side="left",
+                                                                    padx=(4, 14))
         self.hide_owned = tk.BooleanVar(value=False)
         ttk.Checkbutton(opts, text="Hide songs I already have", variable=self.hide_owned,
                         command=self.refill).pack(side="left")
@@ -153,6 +177,7 @@ class SearchTab:
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.selection_changed())
         self.tree.bind("<Double-1>", lambda e: self.watch())
         self.tree.bind("<Button-3>", self.popup)
+        self.tip = tree_tooltip(self.tree, self.tooltip)
         self.style_tags()
 
         btns = ttk.Frame(f)
@@ -160,19 +185,20 @@ class SearchTab:
         self.add_btn = ttk.Button(btns, text="Add to Downloads", style="Accent.TButton",
                                   command=self.add_to_downloads)
         self.add_btn.pack(side="left")
+        self.genq_btn = ttk.Button(btns, text="Add to Generator Queue",
+                                   command=self.add_to_generator)
+        self.genq_btn.pack(side="left", padx=(8, 0))
         ttk.Separator(btns, orient="vertical").pack(side="left", fill="y", padx=14)
-        self.watch_btn = ttk.Button(btns, text="Watch on YouTube", command=self.watch)
+        self.watch_btn = ttk.Button(btns, text="Watch", command=self.watch)
         self.watch_btn.pack(side="left")
         self.choose_btn = ttk.Button(btns, text="Choose Video...", command=self.choose)
         self.choose_btn.pack(side="left", padx=(8, 0))
-        self.yts_btn = ttk.Button(btns, text="Search YouTube", command=self.search_youtube)
-        self.yts_btn.pack(side="left", padx=(8, 0))
         self.status = ttk.Label(f, text="Pick a list and press Search.",
                                 style="Status.TLabel", anchor="w")
         self.status.pack(fill="x", pady=(6, 0))
-        ttk.Label(f, text="Lists: Wikipedia (Billboard, UK charts), Last.fm, ListenBrainz, "
-                  "KaraFun.  Videos: YouTube search via yt-dlp.  Grey = already in your "
-                  "library, gold = maybe.  Double-click a song to watch it.",
+        ttk.Label(f, text="Grey = in your library, gold = maybe (hover a song for its "
+                  "library name).  Double-click to watch.  Lists: Wikipedia, Last.fm, "
+                  "ListenBrainz, KaraFun; videos via yt-dlp.",
                   style="Sub.TLabel").pack(fill="x", pady=(6, 0))
         self.menu = tk.Menu(self.root, tearoff=0)
         self.source_changed()
@@ -249,11 +275,12 @@ class SearchTab:
         self.watch_btn.config(state="normal" if len(sel) == 1 and sel[0]["match"]
                               else "disabled")
         self.choose_btn.config(state=one)
-        self.yts_btn.config(state=one)
+        self.genq_btn.config(state="normal" if any(r["own"] in ("have", "maybe") for r in sel)
+                             else "disabled")
         self.search_btn.config(state="disabled" if self.searching else "normal")
 
     # ------------------------------------------------------ library flags ---
-    def refresh_library(self):
+    def refresh_library(self, top=False):
         """Re-read the library and the Downloads queue; re-flag every row."""
         self.index = LibraryIndex.from_folder(self.app.library())
         queued = getattr(self.app, "queued_songs", lambda: [])()
@@ -263,7 +290,7 @@ class SearchTab:
         for r in self.rows:
             r["own"], r["own_name"] = self.index.lookup(r["artist"], r["title"])
             r["queued"] = bool(qidx.items) and qidx.lookup(r["artist"], r["title"])[0] == "have"
-        self.refill()
+        self.refill(top=top)
 
     def library_text(self, r):
         if r["own"] == "have":
@@ -301,10 +328,27 @@ class SearchTab:
     def visible(self, r):
         if self.hide_owned.get() and r["own"] == "have":
             return False
-        q = self.filter.get().strip().casefold()
-        return not q or q in f"{r['artist']} {r['title']} {r['year']}".casefold()
+        q = self.filter.get().strip()
+        if not q:
+            return True
+        if getattr(self, "_filter", (None, None))[0] != q:
+            self._filter = (q, Filter(q, {k: v[0] for k, v in FIELDS.items()}, _hay))
+        return self._filter[1].match(r)
 
-    def refill(self):
+    def tooltip(self, iid, col):
+        """Hover text: the library song a row matched (exact or maybe)."""
+        r = self.row(int(iid)) if iid.isdigit() else None
+        if not r:
+            return ""
+        if r["own"] in ("have", "maybe") and r["own_name"]:
+            kind = "In your library as" if r["own"] == "have" else "Maybe in your library as"
+            return f"{kind}:\n{r['own_name']}"
+        if col == "video" and r["match"]:
+            m = r["match"]
+            return f"{m['title']}\n{m.get('channel', '')}  ({m.get('why', '')})".strip()
+        return ""
+
+    def refill(self, top=False):
         sel = set(self.tree.selection())
         self.tree.delete(*self.tree.get_children())
         for r in self.rows:
@@ -314,6 +358,11 @@ class SearchTab:
         keep = [i for i in sel if self.tree.exists(i)]
         if keep:
             self.tree.selection_set(keep)
+        if top:                              # a new list: show its first song
+            self.tree.yview_moveto(0)
+            kids = self.tree.get_children()
+            if kids:
+                self.tree.see(kids[0])
         self.update_buttons()
 
     def show(self, r):
@@ -363,7 +412,8 @@ class SearchTab:
                                   match=None, cands=[], vstate="", chosen=False,
                                   add=False))
             self.next_key += 1
-        self.refresh_library()
+        self.tree.selection_remove(*self.tree.selection())   # the old list's rows are gone
+        self.refresh_library(top=True)
         self.pump_matcher()
 
     def summary(self):
@@ -415,8 +465,8 @@ class SearchTab:
                         r["add"] = False
                         name = f"{r['artist']} - {r['title']}"
                         if not m["best"]:
-                            self.status.config(text=f"No video found for {name}: use "
-                                               "Choose Video... or Search YouTube.")
+                            self.status.config(text=f"No video found for {name}: try "
+                                               "Choose Video...")
                         elif self.queue([r]):
                             self.status.config(text=f"Added {name} to Song Downloads.")
             finally:                         # an error must never stop the lookups
@@ -482,16 +532,38 @@ class SearchTab:
         return n
 
     def watch(self):
+        """Play the song's video in the app's own player window."""
         sel = self.selected()
         if len(sel) == 1 and sel[0]["match"]:
-            webbrowser.open(sel[0]["match"]["url"])
+            r = sel[0]
+            self.play(r["match"], f"{r['artist']} - {r['title']}")
 
-    def search_youtube(self):
-        import urllib.parse
-        sel = self.selected()
-        if len(sel) == 1:
-            q = urllib.parse.quote_plus(f"{sel[0]['artist']} {sel[0]['title']}")
-            webbrowser.open(f"https://www.youtube.com/results?search_query={q}")
+    def play(self, cand, name):
+        from .videoplayer import show_video
+        try:
+            show_video(self.app, cand["url"], name)
+        except Exception as e:                  # noqa: BLE001 - shown to the user
+            self.status.config(text=f"Can't play the video: {e}")
+
+    def add_to_generator(self):
+        """Songs already in the library -> the UltraStar Generator queue."""
+        from . import library
+        lib, n, missing = self.app.library(), 0, 0
+        for r in self.selected():
+            if r["own"] not in ("have", "maybe") or not r["own_name"] or not lib:
+                continue
+            e = library.read_song(os.path.join(lib, r["own_name"]))
+            if not e.mp3:
+                missing += 1
+                continue
+            if e.chart and not os.path.exists(e.chart + ".bak"):
+                import shutil
+                shutil.copyfile(e.chart, e.chart + ".bak")
+            n += bool(self.app.generate(e, show=False))
+        msg = f"Added {n} library song(s) to the UltraStar Generator queue"
+        if missing:
+            msg += f"; {missing} have no music (Inventory > Repair)"
+        self.status.config(text=msg + ". Songs not in the library need Add to Downloads.")
 
     def choose(self):
         sel = self.selected()
@@ -518,11 +590,14 @@ class SearchTab:
         if iid not in self.tree.selection():
             self.tree.selection_set(iid)
         self.menu.delete(0, "end")
+        self.update_buttons()
+        st = lambda b: "disabled" if str(b.cget("state")) == "disabled" else "normal"  # noqa
         self.menu.add_command(label="Add to Downloads", command=self.add_to_downloads)
+        self.menu.add_command(label="Add to Generator Queue", command=self.add_to_generator,
+                              state=st(self.genq_btn))
         self.menu.add_separator()
-        self.menu.add_command(label="Watch on YouTube", command=self.watch)
+        self.menu.add_command(label="Watch", command=self.watch, state=st(self.watch_btn))
         self.menu.add_command(label="Choose Video...", command=self.choose)
-        self.menu.add_command(label="Search YouTube", command=self.search_youtube)
         self.menu.tk_popup(e.x_root, e.y_root)
 
 
@@ -569,7 +644,7 @@ class VideoChooser:
     def watch(self):
         c = self.cand()
         if c:
-            webbrowser.open(c["url"])
+            self.tab.play(c, f"{self.r['artist']} - {self.r['title']}")
 
     def use(self):
         c = self.cand()

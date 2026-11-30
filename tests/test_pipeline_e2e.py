@@ -291,6 +291,24 @@ def test_damaged_mp3_that_decodes_short_is_flagged(monkeypatch):
     assert not pipeline.warn_short_decode("x.mp3", 1.0, logs.append) and not logs
 
 
+def test_damaged_mp3_stops_the_run_before_demucs(song, monkeypatch):
+    # "only 0 s of this mp3's 187 s could be decoded" used to go on to Demucs
+    # and a 0 BPM tempo and never finish
+    monkeypatch.setattr(pipeline, "header_duration", lambda p: 187.0)
+    monkeypatch.setattr(pipeline, "separate_vocals",
+                        lambda *a: pytest.fail("must stop before Demucs"))
+    with pytest.raises(pipeline.DamagedAudioError, match="damaged"):
+        run(song, use_demucs=True)
+    assert song["calls"]["pitch"] == 0 and song["calls"]["asr"] == 0
+
+
+def test_almost_no_audio_stops_even_without_a_header_length(monkeypatch):
+    monkeypatch.setattr(pipeline, "header_duration", lambda p: None)
+    with pytest.raises(pipeline.DamagedAudioError, match="0.0 s"):
+        pipeline.check_decode("x.mp3", 0.0, lambda m: None)
+    pipeline.check_decode("x.mp3", 30.0, lambda m: None)       # fine
+
+
 def test_synced_lyrics_for_another_edit_fall_back_to_whisper_timing(song, monkeypatch):
     # an LRC timed for a shorter edit (no wordless bridge, tighter gaps): its
     # last lines' windows sit seconds before where they are sung here

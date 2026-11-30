@@ -1,6 +1,8 @@
 """batch.process_item: download -> mp3 + silent mp4 + cover -> generate."""
 import os
 
+import pytest
+
 from ultrastar import batch, pipeline
 from ultrastar.core import Options
 
@@ -105,6 +107,60 @@ def test_year_and_genre_go_into_the_mp3_and_missing_ones_are_looked_up(monkeypat
     assert asked == [] and wrote == [("F", "1995", "Britpop")]
     batch.tag_year_genre("F", "Oasis", "Wonderwall", "1995", "", lambda m: None)
     assert asked == ["Wonderwall"] and wrote[-1] == ("F", "1995", "Rock")
+
+
+def test_repair_replaces_damaged_music_and_missing_video_and_regenerates(tmp_path,
+                                                                         monkeypatch):
+    from ultrastar import library
+    from ultrastar.sources import ytmatch
+    calls, trashed, seen = [], [], {}
+    fake_sources(monkeypatch, calls)
+    folder = tmp_path / "Annie - Girlfriend"
+    folder.mkdir()
+    (folder / "old.mp3").write_bytes(b"damaged")
+    (folder / "Annie - Girlfriend.txt").write_text(
+        "#ARTIST:Annie\n#TITLE:Girlfriend\n#MP3:old.mp3\n#BPM:300\n: 0 1 1 x\nE\n")
+    library.set_issue(str(folder), "damaged mp3")
+    monkeypatch.setattr(ytmatch, "find", lambda a, t, length=0: {
+        "best": {"url": "https://www.youtube.com/watch?v=ok", "title": "Official"}})
+
+    def trash(p):
+        trashed.append(os.path.basename(p))
+        os.remove(p)
+    monkeypatch.setattr(library, "send_to_trash", trash)
+    monkeypatch.setattr(batch, "tag_year_genre", lambda *a, **k: {})
+
+    def generate(opts, log):
+        seen["opts"] = opts
+        return os.path.join(opts.out_dir, "Annie - Girlfriend", "Annie - Girlfriend.txt")
+    monkeypatch.setattr(pipeline, "generate", generate)
+    item = {"repair": str(folder), "need": ["mp3", "video"], "url": "",
+            "library": str(tmp_path), "key": 7, "generate": True, "opts": Options(mp3="")}
+    res = batch.process_item(item, lambda m: None)
+    assert calls == ["download", "mp3", "silent"] and trashed == ["old.mp3"]
+    assert sorted(os.listdir(folder)) == ["Annie - Girlfriend.mp3", "Annie - Girlfriend.mp4",
+                                          "Annie - Girlfriend.txt", "Annie - Girlfriend.txt.bak"]
+    chart = (folder / "Annie - Girlfriend.txt").read_text()
+    assert "#MP3:Annie - Girlfriend.mp3" in chart and "#VIDEO:Annie - Girlfriend.mp4" in chart
+    assert library.issue_of(str(folder)) == ""
+    o = seen["opts"]
+    assert o.mp3 == str(folder / "Annie - Girlfriend.mp3") and o.out_dir == str(tmp_path)
+    assert (o.artist, o.title) == ("Annie", "Girlfriend") and res.endswith(".txt")
+    assert not os.path.exists(batch.work_dir(str(tmp_path), 7))
+
+
+def test_repair_of_the_video_only_keeps_the_chart(tmp_path, monkeypatch):
+    calls = []
+    fake_sources(monkeypatch, calls)
+    monkeypatch.setattr(pipeline, "generate", lambda *a: pytest.fail("music unchanged"))
+    folder = tmp_path / "A - B"
+    folder.mkdir()
+    (folder / "A - B.mp3").write_bytes(b"m")
+    res = batch.process_item({"repair": str(folder), "need": ["video"], "url": "u",
+                              "library": str(tmp_path), "generate": True,
+                              "opts": Options(mp3="")}, lambda m: None)
+    assert res == str(folder) and calls == ["download", "silent"]
+    assert sorted(os.listdir(folder)) == ["A - B.mp3", "A - B.mp4"]
 
 
 def test_process_item_passes_year_and_genre_on(tmp_path, monkeypatch):

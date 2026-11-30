@@ -94,6 +94,7 @@ class Table:
         self.on_select = None
         self.on_menu = None
         self.on_activate = None     # Enter key
+        self.multi = False          # True: clicking a row ticks just it (Ctrl/Shift add)
         self._xs = []
         c = self.canvas
         c.bind("<Configure>", lambda e: self.redraw())
@@ -223,7 +224,11 @@ class Table:
             i = (-1 if step > 0 else len(self.rows)) if i is None else i
             i += step
         i = max(0, min(i, len(self.rows) - 1))
+        if self.multi:                          # keyboard: the new row is the selection
+            self.checked = {self.rows[i]["id"]}
         self.select(self.rows[i]["id"])
+        if self.multi and self.on_check:
+            self.on_check()
         return "break"
 
     # ----------------------------------------------------------- mouse ---
@@ -251,6 +256,20 @@ class Table:
         row = self._row_at(e.y)
         if row and col and col.kind == "select":
             self.toggle(row["id"])
+            return
+        if self.multi and row:                  # the ticks are the selection
+            state = getattr(e, "state", 0) or 0
+            if state & 0x4:                     # Ctrl: add / remove this row
+                self.checked.symmetric_difference_update({row["id"]})
+            elif state & 0x1 and self.selected is not None and \
+                    self.index_of(self.selected) is not None:   # Shift: a range
+                a, b = sorted((self.index_of(self.selected), self.index_of(row["id"])))
+                self.checked |= {r["id"] for r in self.rows[a:b + 1]}
+            else:
+                self.checked = {row["id"]}
+            self.select(row["id"], see=False)
+            if self.on_check:
+                self.on_check()
             return
         self.select(row["id"] if row else None, see=False)
 

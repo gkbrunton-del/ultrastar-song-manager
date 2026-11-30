@@ -7,12 +7,38 @@ import os
 import shutil
 
 from . import library
+from .filterexpr import Filter, help_text
 from .table import Column, Table
 
 FILTERS = ("All songs", "Missing anything", "Missing cover", "Missing video",
-           "Missing music", "Missing UltraStar file")
+           "Missing music", "Missing UltraStar file", "Known issue", "Needs repair")
 _MISSING = {"Missing cover": "cover", "Missing video": "video",
             "Missing music": "mp3", "Missing UltraStar file": "chart"}
+LOADING = "Loading your song library..."
+
+# filter box fields: name -> (getter, what it is)
+FIELDS = {
+    "artist": (lambda r: r["artist"], "the artist"),
+    "title": (lambda r: r["title"], "the song title"),
+    "year": (lambda r: r["year"], "release year (year= finds songs without one)"),
+    "genre": (lambda r: r["genre"], "genre"),
+    "folder": (lambda r: r["entry"].name, "the song folder's name"),
+    "cover": (lambda r: r["cover"], "yes / no"),
+    "video": (lambda r: r["video"], "yes / no"),
+    "music": (lambda r: r["mp3"], "yes / no (a damaged mp3 counts as no)"),
+    "ultrastar": (lambda r: r["chart"], "yes / no: has an UltraStar file"),
+    "issue": (lambda r: r["entry"].issue, "known problem, e.g. issue=damaged; issue!= any"),
+}
+FILTER_HELP = help_text([(k, v[1]) for k, v in FIELDS.items()]) + \
+    "\n\nExamples:  year=  genre=rock|pop  video=no  year=1980-1989 -live"
+
+
+def needs_repair(e):
+    """What Repair would fetch again for a song: ['video', 'mp3']."""
+    need = [k for k in ("video", "mp3") if not getattr(e, k)]
+    if e.issue and "mp3" not in need:
+        need.append("mp3")
+    return need
 
 COLUMNS = [Column("sel", "", 36, kind="select"),
            Column("artist", "Artist", 150, stretch=2),
@@ -28,20 +54,36 @@ COLUMNS = [Column("sel", "", 36, kind="select"),
 def to_row(e):
     return {"id": e.folder, "artist": e.artist, "title": e.title, "year": e.year,
             "genre": e.genre, "cover": bool(e.cover), "video": bool(e.video),
-            "mp3": bool(e.mp3), "chart": bool(e.chart), "entry": e}
+            "mp3": bool(e.mp3) and not e.issue, "chart": bool(e.chart), "entry": e}
+
+
+def _hay(row):
+    return " ".join((row["artist"], row["title"], row["year"], row["genre"],
+                     row["entry"].name))
+
+
+def make_filter(query):
+    """The filter box's text -> Filter (see filterexpr for the syntax)."""
+    if not isinstance(query, str):
+        query = " ".join(query)                  # a list of words (older callers)
+    return Filter(query, {k: v[0] for k, v in FIELDS.items()}, _hay)
 
 
 def matches(row, words, show="All songs"):
     """Live filter: every typed word must appear in artist/title/year/genre
-    (any order, any case); `show` narrows to songs missing something."""
+    (any order, any case), field=value terms too (filterexpr); `show` narrows
+    to songs missing something.  words: the query, a word list or a Filter."""
     e = row["entry"]
-    if show == "Missing anything" and not e.missing:
+    if show == "Missing anything" and not e.missing and not e.issue:
         return False
     if show in _MISSING and row[_MISSING[show]]:
         return False
-    hay = " ".join((row["artist"], row["title"], row["year"], row["genre"],
-                    e.name)).casefold()
-    return all(w in hay for w in words)
+    if show == "Known issue" and not e.issue:
+        return False
+    if show == "Needs repair" and not needs_repair(e):
+        return False
+    f = words if isinstance(words, Filter) else make_filter(words)
+    return f.match(row)
 
 
 class InventoryTab:
@@ -71,6 +113,8 @@ class InventoryTab:
         self.search.bind("<Escape>", lambda e: self.clear_filter())
         self.search.bind("<Down>", lambda e: (self.table.canvas.focus_set(),
                                               self.table.move(1)))
+        from .widgets import help_button
+        help_button(bar, "Inventory filter", FILTER_HELP).pack(side="left", padx=(4, 0))
         self.show = tk.StringVar(value=FILTERS[0])
         cb = ttk.Combobox(bar, textvariable=self.show, values=FILTERS, state="readonly",
                           width=22)
@@ -89,55 +133,55 @@ class InventoryTab:
         self.table.on_activate = lambda row: row and self.load()
         self.table.sort("artist", desc=False)
 
-        # ---- ticked songs: batch actions (only on the ticked rows)
-        batch = ttk.Frame(f)
-        batch.pack(fill="x", pady=(10, 0))
-        ttk.Label(batch, text="Ticked songs").pack(side="left", padx=(0, 8))
-        ttk.Button(batch, text="All", width=5,
-                   command=lambda: self.table.check_all(True)).pack(side="left")
-        ttk.Button(batch, text="None", width=6,
-                   command=lambda: self.table.check_all(False)).pack(side="left", padx=(6, 0))
-        self.ticked = ttk.Label(batch, text="", style="Sub.TLabel", width=12)
-        self.ticked.pack(side="left", padx=(10, 6))
-        self.gen_btn = ttk.Button(batch, text="Generate UltraStar Files...",
-                                  command=self.generate_checked)
-        self.covers_btn = ttk.Button(batch, text="Find Covers", command=self.find_missing_covers)
-        self.info_btn = ttk.Button(batch, text="Fill Year/Genre", command=self.fill_missing_info)
-        self.report_btn = ttk.Button(batch, text="Accuracy Report",
-                                     command=self.accuracy_report)
-        self.del_btn = ttk.Button(batch, text="Delete...", command=self.delete_checked)
-        for b in (self.gen_btn, self.covers_btn, self.info_btn, self.report_btn, self.del_btn):
-            b.pack(side="left", padx=(8, 0))
-        self.batch_buttons = (self.gen_btn, self.covers_btn, self.info_btn, self.report_btn,
-                              self.del_btn)
+        # ---- the selected songs: click a row, Ctrl/Shift+click or tick boxes
+        # for more.  "1" actions need exactly one song; "n" ones work on all.
+        self.table.multi = True
         self.table.on_check = self.update_buttons
-
-        # ---- the highlighted song
-        btns = ttk.Frame(f)
-        btns.pack(fill="x", pady=(8, 0))
-        ttk.Label(btns, text="Selected song").pack(side="left", padx=(0, 8))
         self.actions = [
-            ("Load into Editor", self.load, "row", True),
-            ("Preview Song", self.preview, "playable", True),
-            ("UltraStar File Editor", self.chart_editor, "chart", True),
-            ("Open Folder", self.open_folder, "row", True),
-            ("Find Cover...", self.find_cover, "row", True),
-            ("Year/Genre...", self.year_genre, "row", True),
-            ("Rename...", self.rename, "row", True),
-            (None, None, None, False),
-            ("Generate UltraStar File...", self.generate, "mp3", False),
-            ("Delete...", self.delete, "row", False),
+            ("Load in Generator", self.load, "1", "row"),
+            ("Preview Song", self.preview, "1", "playable"),
+            ("Open Folder", self.open_folder, "1", "row"),
+            ("Rename...", self.rename, "1", "write"),
+            (None, None, None, None),
+            ("Generate UltraStar File(s)...", self.generate_any, "n", "mp3"),
+            ("Find Cover(s)", self.cover_any, "n", "write"),
+            ("Year/Genre", self.year_genre_any, "n", "write"),
+            ("Repair...", self.repair_any, "n", "write"),
+            ("Accuracy Report", self.accuracy_report, "n", "row"),
+            ("Delete...", self.delete_any, "n", "write"),
         ]
         self.buttons = {}
-        for text, cmd, _need, as_button in self.actions:
-            if as_button and text:
-                b = ttk.Button(btns, text=text, command=cmd,
-                               style="Accent.TButton" if text == "Load into Editor" else "TButton")
-                b.pack(side="left", padx=(0, 8))
+        row1 = ttk.Frame(f)
+        row1.pack(fill="x", pady=(10, 0))
+        ttk.Label(row1, text="Selected song(s)").pack(side="left", padx=(0, 8))
+        ttk.Button(row1, text="All", width=5,
+                   command=lambda: self.table.check_all(True)).pack(side="left")
+        ttk.Button(row1, text="None", width=6,
+                   command=lambda: self.table.check_all(False)).pack(side="left", padx=(6, 0))
+        self.ticked = ttk.Label(row1, text="", style="Sub.TLabel", width=14)
+        self.ticked.pack(side="left", padx=(10, 6))
+        row2 = ttk.Frame(f)
+        row2.pack(fill="x", pady=(8, 0))
+        ttk.Label(row2, text="", width=len("Selected song(s)")).pack(side="left", padx=(0, 8))
+        bar_for = {"1": row1, "n": row2}
+        for text, cmd, many, _need in self.actions:
+            if text:
+                b = ttk.Button(bar_for[many], text=text, command=cmd,
+                               style="Accent.TButton" if text == "Load in Generator"
+                               else "TButton")
+                b.pack(side="left", padx=(0, 8) if many == "n" else (8, 0))
                 self.buttons[text] = b
+        # older names (tests, other tabs)
+        self.gen_btn = self.buttons["Generate UltraStar File(s)..."]
+        self.covers_btn = self.buttons["Find Cover(s)"]
+        self.info_btn = self.buttons["Year/Genre"]
+        self.repair_btn = self.buttons["Repair..."]
+        self.report_btn = self.buttons["Accuracy Report"]
+        self.del_btn = self.buttons["Delete..."]
+        self.batch_buttons = (self.gen_btn, self.covers_btn, self.info_btn, self.repair_btn,
+                              self.report_btn, self.del_btn)
         self.status = ttk.Label(f, text="", style="Status.TLabel", anchor="w")
         self.status.pack(fill="x", pady=(6, 0))
-        self.gen_queue, self.gen_total = [], 0
         self.menu = tk.Menu(self.root, tearoff=0)
         self.update_buttons()
 
@@ -148,21 +192,39 @@ class InventoryTab:
             return
         self.scanning = True
         self.rescan_btn.state(["disabled"])
-        if not quiet:
+        empty = self.table.empty_text
+        loading = not quiet or not self.all_rows
+        if loading:                           # say so in the list: big libraries are slow
             self.status.config(text="Scanning...")
+            self.table.empty_text = LOADING
+            self.table.set_rows([])
+            self.count.config(text="Loading...")
+
+        def progress(text):
+            if loading and self.scanning:
+                self.table.empty_text = text
+                self.table.redraw()
 
         def done(entries):
             self.scanning = False
             self.rescan_btn.state(["!disabled"])
+            self.table.empty_text = empty
             self.all_rows = [to_row(e) for e in entries]
             self.refilter()
-            self.status.config(text="")
+            if loading:
+                self.status.config(text="")
 
         def failed(err):
             self.scanning = False
             self.rescan_btn.state(["!disabled"])
+            self.table.empty_text = empty
+            self.refilter()
             self.status.config(text=f"Scan failed: {err}")
-        self.app.run_bg(lambda report: library.scan(root_dir), done, failed)
+
+        def work(report):
+            return library.scan(root_dir, lambda i, n: report(
+                f"{LOADING}  {i} of {n} song folders read"))
+        self.app.run_bg(work, done, failed, progress=progress)
 
     def refresh_folder(self, old, new=None):
         """Re-read one song folder (after a rename, cover, delete)."""
@@ -194,59 +256,99 @@ class InventoryTab:
 
     def refilter(self):
         self._after = None
-        words = self.query.get().casefold().split()
-        rows = [r for r in self.all_rows if matches(r, words, self.show.get())]
+        f = make_filter(self.query.get())
+        rows = [r for r in self.all_rows if matches(r, f, self.show.get())]
         self.table.set_rows(rows)
         n, total = len(rows), len(self.all_rows)
         self.count.config(text=f"{total} songs" if n == total else f"{n} of {total} songs")
         self.update_buttons()
 
     # --------------------------------------------------------- actions ---
-    def entry(self):
-        row = self.table.selected_row()
-        return row["entry"] if row else None
-
-    def _ok(self, need, e):
-        if e is None:
-            return False
-        return {"row": True, "chart": bool(e.chart), "mp3": bool(e.mp3),
-                "playable": bool(e.chart and e.mp3)}[need]
-
-    def checked(self):
-        """SongEntry of every ticked row (also those hidden by the filter)."""
+    def chosen(self):
+        """SongEntry of every selected song: the ticked rows (also those hidden
+        by the filter), else the highlighted one."""
         ids = self.table.checked
-        return [r["entry"] for r in self.all_rows if r["id"] in ids]
+        if ids:
+            return [r["entry"] for r in self.all_rows if r["id"] in ids]
+        row = self.table.selected_row()
+        return [row["entry"]] if row else []
+
+    checked = chosen                         # older name
+
+    def entry(self):
+        """The one selected song, or None (nothing or several selected)."""
+        es = self.chosen()
+        return es[0] if len(es) == 1 else None
+
+    def busy(self, e):
+        """Is the song queued or being generated/repaired right now?  Then its
+        files must not be written to from here."""
+        folders = getattr(self.app, "busy_folders", lambda: set())()
+        return os.path.normcase(os.path.abspath(e.folder)) in folders
+
+    def _free(self, entries, what):
+        """entries minus the busy ones (said in the status line)."""
+        free = [e for e in entries if not self.busy(e)]
+        self._left_out = len(entries) - len(free)
+        if len(free) < len(entries):
+            self.status.config(text=f"{len(entries) - len(free)} song(s) left out of {what}: "
+                               "queued or being generated right now.")
+        return free
+
+    def _ok(self, need, es):
+        if not es:
+            return False
+        e = es[0]
+        if need == "write":
+            return any(not self.busy(x) for x in es)
+        if need == "mp3":
+            return any(x.mp3 and not self.busy(x) for x in es)
+        return {"row": True, "chart": bool(e.chart), "playable": bool(e.chart and e.mp3)}[need]
 
     def update_buttons(self):
         live = {r["id"] for r in self.all_rows}
         self.table.checked &= live
-        n = len(self.table.checked)
-        self.ticked.config(text=f"{n} ticked" if n else "none ticked")
-        busy = bool(self.gen_total)
-        for b in self.batch_buttons:
-            b.state(["!disabled"] if n and not busy else ["disabled"])
-        e = self.entry()
-        for text, _cmd, need, _b in self.actions:
+        es = self.chosen()
+        n = len(es)
+        self.ticked.config(text=f"{n} selected" if n != 1 else "1 selected")
+        for text, _cmd, many, need in self.actions:
             if text in self.buttons:
-                self.buttons[text].state(["!disabled"] if self._ok(need, e) else ["disabled"])
+                ok = (n == 1 if many == "1" else n >= 1) and self._ok(need, es)
+                self.buttons[text].state(["!disabled"] if ok else ["disabled"])
 
     def popup(self, event, row):
-        e = row["entry"]
+        if row["id"] not in self.table.checked:
+            self.table.checked = {row["id"]}
+            self.table.redraw()
+            self.update_buttons()
         m = self.menu
         m.delete(0, "end")
-        for text, cmd, need, _b in self.actions:
+        for text, cmd, _many, _need in self.actions:
             if text is None:
                 m.add_separator()
             else:
-                m.add_command(label=text, command=cmd,
-                              state="normal" if self._ok(need, e) else "disabled")
-        m.add_separator()
-        m.add_command(label="Untick" if row["id"] in self.table.checked else "Tick",
-                      command=lambda: self.table.toggle(row["id"]))
+                m.add_command(label=text, command=cmd, state="disabled" if
+                              self.buttons[text].instate(["disabled"]) else "normal")
         try:
             m.tk_popup(event.x_root, event.y_root)
         finally:
             m.grab_release()
+
+    # one button for one or many songs
+    def generate_any(self):
+        return self.generate() if len(self.chosen()) == 1 else self.generate_checked()
+
+    def cover_any(self):
+        return self.find_cover() if len(self.chosen()) == 1 else self.find_missing_covers()
+
+    def year_genre_any(self):
+        return self.year_genre() if len(self.chosen()) == 1 else self.fill_missing_info()
+
+    def repair_any(self):
+        return self.repair() if len(self.chosen()) == 1 else self.repair_checked()
+
+    def delete_any(self):
+        return self.delete() if len(self.chosen()) == 1 else self.delete_checked()
 
     def load(self):
         e = self.entry()
@@ -257,11 +359,6 @@ class InventoryTab:
         e = self.entry()
         if e and e.chart:
             self.app.song_preview(e.chart)
-
-    def chart_editor(self):
-        e = self.entry()
-        if e and e.chart:
-            self.app.chart_editor(e.chart)
 
     def open_folder(self):
         e = self.entry()
@@ -276,12 +373,14 @@ class InventoryTab:
         e = self.entry()
         if not e or not e.mp3:
             return
-        if self.app.editor_running() or self.app.downloads_running():
-            messagebox.showinfo("UltraStar Song Manager", "A song is already being generated. "
-                                "Wait for it to finish (or stop it) first.", parent=self.root)
+        if self.busy(e):
+            self.status.config(text=f"{e.name} is queued or being generated; "
+                               "wait until it has finished.")
             return
         msg = f"Generate a new UltraStar file for\n\n{e.name}\n\nwith the settings on the " \
               "UltraStar Generator tab?"
+        if self.app.editor_running() or self.app.downloads_running():
+            msg += "\n\nA song is being worked on now; this one joins the Generator queue."
         if e.chart:
             msg += (f"\n\nThis REPLACES the existing chart {os.path.basename(e.chart)}"
                     " (a copy is kept as .bak if there isn't one already).")
@@ -298,6 +397,10 @@ class InventoryTab:
         from tkinter import messagebox
         e = self.entry()
         if not e:
+            return
+        if self.busy(e):
+            self.status.config(text=f"{e.name} is queued or being generated; "
+                               "wait until it has finished.")
             return
         got = ask_artist_title(self.root, "Rename Song", e.artist, e.title)
         if not got:
@@ -324,6 +427,10 @@ class InventoryTab:
         e = self.entry()
         if not e:
             return
+        if self.busy(e):
+            self.status.config(text=f"{e.name} is queued or being generated; "
+                               "wait until it has finished.")
+            return
         try:
             n = len(os.listdir(e.folder))
         except OSError:
@@ -342,7 +449,7 @@ class InventoryTab:
 
     def find_cover(self):
         e = self.entry()
-        if e:
+        if e and not self.busy(e):
             CoverDialog(self.app, e, lambda: self.refresh_folder(e.folder))
 
     def year_genre(self):
@@ -350,7 +457,7 @@ class InventoryTab:
         or edit them before anything is written."""
         from .sources import songinfo
         e = self.entry()
-        if not e:
+        if not e or self.busy(e):
             return
         self.status.config(text=f"Looking up year and genre for {e.name}...")
         notes = []
@@ -383,7 +490,7 @@ class InventoryTab:
         from tkinter import messagebox
 
         from .sources import songinfo
-        todo = [e for e in self.checked()
+        todo = [e for e in self._free(self.checked(), "Year/Genre")
                 if (not e.year or not e.genre) and (e.chart or e.mp3)]
         if not todo:
             self.status.config(text="Every ticked song already has a year and genre.")
@@ -452,59 +559,80 @@ class InventoryTab:
         """Generate charts for the ticked songs, one after another, with the
         UltraStar Generator tab's settings."""
         from tkinter import messagebox
-        todo = [e for e in self.checked() if e.mp3]
+        todo = [e for e in self._free(self.checked(), "Generate") if e.mp3]
         if not todo:
             self.status.config(text="None of the ticked songs has music to generate from.")
             return
-        if self.app.editor_running() or self.app.downloads_running():
-            messagebox.showinfo("UltraStar Song Manager", "A song is already being generated. "
-                                "Wait for it to finish (or stop it) first.", parent=self.root)
-            return
         have = [e for e in todo if e.chart]
         msg = (f"Generate new UltraStar files for {len(todo)} ticked song(s), one after "
-               "another, with the settings on the UltraStar Generator tab?")
+               "another, with the settings on the UltraStar Generator tab?\n\nThey join "
+               "the queue on the UltraStar Generator tab.")
         if have:
             msg += (f"\n\n{len(have)} of them already have one; it will be REPLACED (a copy "
                     "is kept as .bak if there isn't one already).")
         if not messagebox.askyesno("Generate UltraStar Files", msg, icon="warning",
                                    default="no", parent=self.root):
             return
-        self.gen_queue, self.gen_total = list(todo), len(todo)
-        self.update_buttons()
-        self._generate_next()
-
-    def _generate_next(self):
-        if not self.gen_queue:
-            return
-        e = self.gen_queue.pop(0)
-        n = self.gen_total - len(self.gen_queue)
-        self.status.config(text=f"Generating {n} of {self.gen_total}: {e.name}")
-        if e.chart and not os.path.exists(e.chart + ".bak"):
-            shutil.copyfile(e.chart, e.chart + ".bak")
-        if self.app.generate(e) is False:
-            self.status.config(text=f"Couldn't start {e.name}; the rest were not generated.")
-            self.gen_queue, self.gen_total = [], 0
-            self.update_buttons()
+        queued = 0
+        for e in todo:
+            if e.chart and not os.path.exists(e.chart + ".bak"):
+                shutil.copyfile(e.chart, e.chart + ".bak")
+            queued += self.app.generate(e) is not False
+        self.status.config(text=f"Added {queued} song(s) to the UltraStar Generator queue")
 
     def generation_finished(self, kind):
         """Called by the Generator tab when a run ends ("done", "error", "stopped")."""
-        if not self.gen_total:
-            return                              # a single song, not a ticked batch
-        if kind == "stopped":
-            left = len(self.gen_queue)
-            self.gen_queue, self.gen_total = [], 0
-            self.status.config(text=f"Stopped; {left} ticked song(s) not generated.")
-            self.update_buttons()
-        elif self.gen_queue:
-            self.root.after(500, self._generate_next)
-        else:
-            done, self.gen_total = self.gen_total, 0
-            self.status.config(text=f"Finished generating {done} song(s)")
-            self.update_buttons()
+        if kind == "error":
+            self.rescan(quiet=True)             # a damaged mp3 now shows as an issue
+
+    # ---------------------------------------------------------- repair ---
+    def repair(self):
+        e = self.entry()
+        if e and not self.busy(e):
+            self._repair([e], force=True)
+
+    def repair_checked(self):
+        todo = [e for e in self._free(self.checked(), "Repair") if needs_repair(e)]
+        if not todo:
+            self.status.config(text="None of the ticked songs is missing its video or music "
+                               "or has a known issue. (Right-click a song > Repair to "
+                               "download it again anyway.)")
+            return
+        self._repair(todo)
+
+    def _repair(self, todo, force=False):
+        """Queue the songs on the Song Downloads tab to fetch their video and/or
+        music again (the YouTube video found for the song)."""
+        from tkinter import messagebox
+        jobs = []
+        for e in todo:
+            need = needs_repair(e) or (["video", "mp3"] if force else [])
+            if need:
+                jobs.append((e, need))
+        if not jobs:
+            return
+        what = {"video": "video", "mp3": "music"}
+        lines = "\n".join(f"{e.name}: {' and '.join(what[n] for n in need)}"
+                          + (f"  ({e.issue})" if e.issue else "") for e, need in jobs[:12])
+        if len(jobs) > 12:
+            lines += f"\n... and {len(jobs) - 12} more"
+        nothing_wrong = force and len(todo) == 1 and not needs_repair(todo[0])
+        msg = ("Nothing is missing for this song. Download its video and music again "
+               "anyway?\n\n" if nothing_wrong else "") + \
+            f"Download again from YouTube:\n\n{lines}\n\nReplaced files go to the Recycle " \
+            "Bin. With 'Generate UltraStar File after downloading' ticked on the Song " \
+            "Downloads tab, songs that get new music are charted again (old chart kept " \
+            "as .bak)."
+        if not messagebox.askyesno("Repair Songs", msg, icon="warning", default="no",
+                                   parent=self.root):
+            return
+        added = sum(bool(self.app.queue_repair(e, need)) for e, need in jobs)
+        self.status.config(text=f"Added {added} repair(s) to the Song Downloads queue; "
+                           "press Start there.")
 
     def delete_checked(self):
         from tkinter import messagebox
-        todo = self.checked()
+        todo = self._free(self.checked(), "Delete")
         if not todo:
             return
         names = "\n".join(e.name for e in todo[:12])
@@ -523,7 +651,9 @@ class InventoryTab:
                 failed.append(f"{e.name}: {err}")
         self.table.checked -= {e.folder for e in todo if not os.path.exists(e.folder)}
         self.status.config(text=f"Moved {len(todo) - len(failed)} song(s) to the Recycle Bin" +
-                           (f"; {len(failed)} failed" if failed else ""))
+                           (f"; {len(failed)} failed" if failed else "") +
+                           (f"; {self._left_out} queued song(s) left out"
+                            if getattr(self, "_left_out", 0) else ""))
         if failed:
             messagebox.showerror("Delete Songs", "\n".join(failed), parent=self.root)
         self.rescan(quiet=True)
@@ -532,7 +662,7 @@ class InventoryTab:
         from tkinter import messagebox
 
         from .sources import cover
-        todo = [e for e in self.checked() if not e.cover]
+        todo = [e for e in self._free(self.checked(), "Find Covers") if not e.cover]
         if not todo:
             self.status.config(text="Every ticked song already has a cover.")
             return

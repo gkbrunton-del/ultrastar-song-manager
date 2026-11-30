@@ -31,6 +31,7 @@ class SongEntry:
     mp3: str = ""
     video: str = ""
     cover: str = ""
+    issue: str = ""        # a known problem (damaged mp3...), see set_issue
 
     @property
     def name(self):
@@ -67,8 +68,8 @@ def _pick(folder, files, tag_value, exts, stem, skip=()):
     return os.path.join(folder, found[0]) if found else ""
 
 
-def read_song(folder):
-    """-> SongEntry for one song folder."""
+def read_song(folder, issues=None):
+    """-> SongEntry for one song folder (issues: known_issues(), read once by scan)."""
     name = os.path.basename(os.path.normpath(folder))
     try:
         files = sorted(f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f)))
@@ -82,7 +83,7 @@ def read_song(folder):
         if h:
             chart, hdr = os.path.join(folder, f), h
             break
-    e = SongEntry(folder=folder, chart=chart)
+    e = SongEntry(folder=folder, chart=chart, issue=issue_of(folder, issues))
     if " - " in name:
         f_artist, f_title = (s.strip() for s in name.split(" - ", 1))
     else:
@@ -109,9 +110,49 @@ def song_folders(root):
             if not n.startswith(".") and os.path.isdir(os.path.join(root, n))]
 
 
-def scan(root):
-    """-> [SongEntry] for every song folder directly under root."""
-    return [read_song(f) for f in song_folders(root)]
+def scan(root, progress=None):
+    """-> [SongEntry] for every song folder directly under root.
+    progress(done, total) is called now and then (big libraries are slow)."""
+    issues = known_issues()
+    folders = song_folders(root)
+    out = []
+    for i, f in enumerate(folders):
+        if progress and i % 50 == 0:
+            progress(i, len(folders))
+        out.append(read_song(f, issues))
+    return out
+
+
+# -------------------------------------------------------- known issues ---
+# Problems found while working on a song (a damaged mp3 that stopped a run),
+# remembered in the settings file so the Inventory can flag them for Repair.
+def _issue_key(folder):
+    return os.path.normcase(os.path.normpath(os.path.abspath(folder)))
+
+
+def known_issues():
+    """-> {folder key: text}."""
+    from . import settings
+    got = settings.get("issues") or {}
+    return got if isinstance(got, dict) else {}
+
+
+def issue_of(folder, issues=None):
+    return (known_issues() if issues is None else issues).get(_issue_key(folder), "")
+
+
+def set_issue(folder, text):
+    from . import settings
+    issues = known_issues()
+    issues[_issue_key(folder)] = text
+    settings.put("issues", issues)
+
+
+def clear_issue(folder):
+    from . import settings
+    issues = known_issues()
+    if issues.pop(_issue_key(folder), None) is not None:
+        settings.put("issues", issues)
 
 
 # ------------------------------------------------------------- editing ---

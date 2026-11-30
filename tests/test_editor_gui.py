@@ -256,3 +256,96 @@ def test_replace_filler_dialog(ed):
     assert ed.replace_filler("nah", "ooh") == 1
     assert [n["text"] for n in ed.doc.notes][1] == "ooh" and ed.doc.dirty
     d.destroy()
+
+
+def test_lyrics_panel_lays_lines_out_like_the_preview_and_follows_edits(ed):
+    # "Hel" "lo" | " world" "~": two lines, the held note adds no text
+    assert ed.lyric_lines() == [[(ed.doc.notes[0]["id"], "Hel"), (ed.doc.notes[1]["id"], "lo")],
+                                [(ed.doc.notes[2]["id"], "world"), (ed.doc.notes[3]["id"], "")]]
+    assert ed.lyr.get("1.0", "end").strip() == "Hello\nworld"
+    ed.select([ed.doc.notes[1]["id"]])
+    ed.v_word.set(True)                                # "lo" starts a new word
+    ed.commit_panel()
+    assert ed.lyr.get("1.0", "end").strip() == "Hel lo\nworld"
+    ed.select([ed.doc.notes[2]["id"]])
+    ed.v_line.set(False)                               # join the two lines
+    ed.commit_panel()
+    assert ed.lyr.get("1.0", "end").strip() == "Hel lo world"
+    ed.paint_lyrics(ed.doc.to_sec(8) + 0.01, force=True)   # singing "lo"
+    rng = ed.lyr.tag_ranges("now")
+    assert ed.lyr.get(rng[0], rng[1]) == " lo"
+
+
+def test_follow_selects_the_note_being_sung(ed):
+    ed.playing = True
+    ed.follow_playback(ed.doc.to_sec(24) + 0.05)
+    assert ed.sel == {ed.doc.notes[2]["id"]} and ed.v["text"].get() == "world"
+    ed.follow.set(False)
+    ed.follow_playback(ed.doc.to_sec(0) + 0.05)
+    assert ed.sel == {ed.doc.notes[2]["id"]}
+    ed.playing = False
+
+
+def test_ctrl_pressed_during_a_move_makes_it_a_copy(ed):
+    n0 = dict(ed.doc.notes[0])
+    start = mid(rect(ed, 0))
+    ed.press(*start)
+    ed.drag(start[0] + ppb(ed) * 2, start[1])          # moving...
+    ed.drag(start[0] + ppb(ed) * 4, start[1], ctrl=True)   # ...Ctrl: now a copy
+    ed.drag(start[0] + ppb(ed) * 4, start[1], ctrl=True)
+    ed.release(start[0] + ppb(ed) * 4, start[1])
+    beats = sorted(n["beat"] for n in ed.doc.notes if n["text"] == "Hel")
+    assert len(ed.doc.notes) == 5 and beats == [n0["beat"], n0["beat"] + 4]
+    ed.undo()
+    assert len(ed.doc.notes) == 4 and ed.doc.notes[0]["beat"] == n0["beat"]
+
+
+def test_gap_to_first_note_says_what_it_did(ed):
+    ed.gap_to_first_note()
+    assert "already" in ed.info_lbl.cget("text")
+    ed.doc.move({ed.doc.notes[0]["id"], ed.doc.notes[1]["id"]}, 4)
+    ed.doc.move({n["id"] for n in ed.doc.notes}, 4)
+    ed.after_edit()
+    ed.gap_to_first_note()
+    assert "No note moved" in ed.info_lbl.cget("text") and ed.doc.notes[0]["beat"] == 0
+
+
+def test_matching_edges_and_magnet():
+    mine, others = [(10, 1), (18, 1)], [(18, 7), (30, 8)]
+    assert preview.matching_edges(mine, others) == [(18, 1, 7)]
+    assert preview.magnet([(9, 1)], [(10, 7), (30, 8)], reach=2) == 1
+    assert preview.magnet([(9, 1)], [(30, 8)], reach=2) == 0
+
+
+def test_notes_have_a_faint_border(ed):
+    nid = ed.doc.notes[0]["id"]
+    out = ed.cv.itemcget(f"n{nid}", "outline")
+    assert out and out == ed.border(ed.doc.notes[0]["kind"]) != ed.fill(ed.doc.notes[0]["kind"])
+
+
+def test_dragging_shows_a_guide_where_edges_line_up_across_pitches(ed):
+    # move note 0 ("Hel", beats 0-8) 16 beats on: its start meets the end of
+    # "lo" (16) and its end the start of "world" (24), both on other pitches
+    ids = [n["id"] for n in ed.doc.notes]
+    start = mid(rect(ed, 0))
+    ed.press(*start)
+    ed.drag(start[0] + ppb(ed) * 8, start[1])
+    ed.drag(start[0] + ppb(ed) * 16, start[1])
+    assert {(b, o) for b, m, o in ed._drag["guides"]} == {(16, ids[1]), (24, ids[2])}
+    assert ed.cv.find_withtag("guide")
+    ed.release(start[0] + ppb(ed) * 16, start[1])
+    assert not ed.cv.find_withtag("guide")
+
+
+def test_an_edge_close_to_another_note_snaps_to_it(ed):
+    # move "world" (beat 24) to start one beat after "lo" ends (16): it snaps
+    # onto 16, like PowerPoint pulls a shape onto a guide
+    assert ppb(ed) * 1 <= ed.MAGNET_PX
+    nid = ed.doc.notes[2]["id"]
+    start = mid(rect(ed, 2))
+    ed.press(*start)
+    ed.drag(start[0] - ppb(ed) * 4, start[1])
+    ed.drag(start[0] - ppb(ed) * 7, start[1])          # would start at 17
+    assert ed.doc.by_id(nid)["beat"] == 16
+    ed.release(start[0] - ppb(ed) * 7, start[1])
+    assert ed.doc.by_id(nid)["beat"] == 16
