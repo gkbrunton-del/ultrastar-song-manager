@@ -3,27 +3,27 @@
 #LANGUAGE:English
 #MP3:Test Artist - Synthetic Song.mp3
 #BPM:300.00
-#GAP:1980
+#GAP:1950
 : 0 4 9 Hel
-: 4 4 9 lo
-: 10 8 11  there
-: 20 16 13  my
-: 38 26 16  friend
-- 72
-: 80 8 16 We
-: 90 8 14  sing
-: 100 8 13  a
-: 110 34 9  song
-- 152
+: 4 6 9 lo
+: 10 10 11  there
+: 20 18 13  my
+: 38 29 16  friend
+- 73
+: 80 10 16 We
+: 90 10 14  sing
+: 100 10 13  a
+: 110 37 9  song
+- 153
 : 160 3 9 Un
-: 163 5 9 der
-: 170 8 11  the
+: 163 7 9 der
+: 170 10 11  the
 : 180 3 13  sum
-: 183 5 13 mer
-: 190 34 16  sky
-- 272
+: 183 7 13 mer
+: 190 37 16  sky
+- 273
 : 320 4 13 Hel
-: 324 4 13 lo
-: 330 8 14  my
-: 340 34 16  friend
+: 324 6 13 lo
+: 330 10 14  my
+: 340 37 16  friend
 E

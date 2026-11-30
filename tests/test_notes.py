@@ -236,7 +236,7 @@ def test_shape_timing_leads_starts_and_holds_line_ends():
     a = Note(1.0, 1.5, 16, "one", 0)
     b = Note(1.5, 2.0, 16, " two", 0)       # last of line 0
     c = Note(2.6, 3.0, 16, "three", 1)      # last note of the song
-    nt.shape_timing([a, b, c])
+    nt.shape_timing([a, b, c], lead=0.05, tail=0)
     assert a.t0 == pytest.approx(0.95) and b.t0 == pytest.approx(1.45)
     assert a.t1 == pytest.approx(1.45)       # trimmed to make room for b
     # b held 0.3 s but stops 0.15 s before line 1 starts (2.6, before its lead)
@@ -247,5 +247,30 @@ def test_shape_timing_leads_starts_and_holds_line_ends():
 def test_shape_timing_never_shortens_a_line_end():
     a = Note(1.0, 2.0, 16, "one", 0)
     b = Note(2.05, 2.5, 16, "two", 1)        # next line starts right away
-    nt.shape_timing([a, b])
+    nt.shape_timing([a, b], lead=0.05, tail=0)
     assert a.t1 == pytest.approx(2.0)
+
+
+def test_shape_timing_tail_rings_into_the_gap_but_not_into_the_next_line():
+    a = Note(1.0, 1.3, 16, "one", 0)
+    b = Note(1.6, 2.0, 16, " two", 0)      # line end
+    c = Note(2.5, 3.0, 16, "three", 1)
+    nt.shape_timing([a, b, c], hold=0, lead=0, tail=0.1)
+    assert a.t1 == pytest.approx(1.4)       # 0.1 s into the 0.3 s gap
+    assert b.t1 == pytest.approx(2.1)       # next line starts 0.5 s later
+    assert c.t1 == pytest.approx(3.1)
+    d = Note(1.0, 1.55, 16, "x", 0)
+    e = Note(1.6, 2.0, 16, "y", 1)
+    nt.shape_timing([d, e], hold=0, lead=0, tail=0.1)
+    assert d.t1 == pytest.approx(1.55)      # keeps 0.15 s before the next line
+
+
+def test_remeasure_pitch_uses_the_notes_final_span_and_keeps_its_octave():
+    times, midi, voiced = track(3, [(1.0, 1.5, lambda t: 64 + 0 * t),
+                                    (1.5, 2.0, lambda t: 66 + 0 * t)])
+    n = Note(1.5, 2.0, 28, "la", 0)         # an octave up, stale pitch
+    nt.remeasure_pitch([n], times, midi, voiced)
+    assert n.pitch == 30                     # 66 - 48 = 18, kept an octave up
+    m = Note(2.5, 2.6, 7, "x", 0)            # nothing sung: unchanged
+    nt.remeasure_pitch([m], times, midi, voiced)
+    assert m.pitch == 7

@@ -344,7 +344,7 @@ def generate(opts, log=print):
         nlines = tidy_lines(notes, max_words=opts.max_line_words)
         log(f"{nlines} lyric lines (max {opts.max_line_words} words each)")
         if opts.fine_notes:
-            shape_timing(notes)
+            shape_timing(notes, pitch=(times, midi, voiced))
         if opts.freestyle_adlibs and lyric_lines:
             k = mark_freestyle(notes)
             if k:
