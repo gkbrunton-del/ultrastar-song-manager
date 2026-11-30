@@ -106,3 +106,10 @@ def test_leftover_files_noted(tmp_path):
     e = song(tmp_path)
     open(os.path.join(e.folder, "Oasis - Wonderwall.txt.tmp"), "w").close()
     assert any("leftover" in t for _, t in texts(health.check_song(e)))
+
+
+def test_duet_sections_are_not_out_of_order(tmp_path):
+    e = song(tmp_path, chart=GOOD[:6] + ["#P1:Him", "#P2:Her", "P1", ": 0 8 10 To", ": 10 4 12 day",
+                                         "P2", ": 2 4 10 Oh", ": 20 4 12 yes", "E"])
+    assert health.check_song(e) == []
+    assert library.read_song(e.folder).duet

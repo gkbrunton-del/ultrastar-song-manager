@@ -147,9 +147,36 @@ def test_save_keeps_one_backup_of_the_original(doc):
     assert ChartDoc(doc.path).notes[0]["text"] == "Kel"
 
 
-def test_duet_and_relative_are_view_only(tmp_path):
+def test_duet_charts_are_editable_and_keep_their_sections(tmp_path):
     p = tmp_path / "d.txt"
-    p.write_text("#TITLE:T\n#BPM:300\nP1\n: 0 4 1 a\nP2\n: 0 4 1 b\nE\n", encoding="utf-8")
+    p.write_text("#TITLE:T\n#BPM:300\nP1\n: 0 4 1 a\n- 6\n: 8 4 1 c\nP2\n: 2 4 1 b\nE\n",
+                 encoding="utf-8")
+    d = ChartDoc(str(p))
+    assert not d.read_only and d.duet and d.singers() == [1, 2]
+    assert [(n["text"], n["singer"]) for n in d.notes] == [("a", 1), ("b", 2), ("c", 1)]
+    assert d.lines_out()[2:] == ["P1", ": 0 4 1 a", "- 6", ": 8 4 1 c", "P2", ": 2 4 1 b", "E"]
+    assert len(d.song()["lines"]) == 3
+    assert d.set_singer([d.notes[2]["id"]], 2)
+    d.save()
+    assert ChartDoc(str(p)).lines_out()[2:] == ["P1", ": 0 4 1 a", "P2", ": 2 4 1 b",
+                                               "- 6", ": 8 4 1 c", "E"]
+    d.undo()
+    assert d.notes[2]["singer"] == 1
+
+
+def test_solo_chart_becomes_a_duet_when_notes_get_a_singer(tmp_path):
+    p = tmp_path / "s.txt"
+    p.write_text("#TITLE:T\n#BPM:300\n: 0 4 1 a\n- 6\n: 8 4 1 b\nE\n", encoding="utf-8")
+    d = ChartDoc(str(p))
+    assert not d.duet and d.singers() == [0]
+    assert d.lines_out()[2:] == [": 0 4 1 a", "- 6", ": 8 4 1 b", "E"]
+    d.set_singer([d.notes[1]["id"]], 2)
+    assert d.duet and d.lines_out()[2:] == ["P1", ": 0 4 1 a", "P2", ": 8 4 1 b", "E"]
+
+
+def test_p3_and_relative_charts_are_view_only(tmp_path):
+    p = tmp_path / "d.txt"
+    p.write_text("#TITLE:T\n#BPM:300\nP3\n: 0 4 1 a\nE\n", encoding="utf-8")
     d = ChartDoc(str(p))
     assert d.read_only
     with pytest.raises(ValueError):

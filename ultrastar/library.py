@@ -34,6 +34,7 @@ class SongEntry:
     issue: str = ""        # a known problem (damaged mp3...), see set_issue
     confidence: object = None   # 0-100 from the last generation (confidence.py), or None
     confidence_note: str = ""   # why, for the tooltip
+    duet: bool = False          # the chart has two singers (#P1/#P2)
 
     @property
     def name(self):
@@ -96,6 +97,7 @@ def read_song(folder, issues=None):
     e.video = _pick(folder, files, hdr.get("VIDEO"), VIDEO_EXT, name)
     e.cover = _pick(folder, files, hdr.get("COVER"), IMAGE_EXT, name, skip=("[bg]",))
     e.year, e.genre = hdr.get("YEAR", ""), hdr.get("GENRE", "")
+    e.duet = bool(hdr.get("P1") or hdr.get("DUETSINGERP1"))
     if chart:
         e.confidence, e.confidence_note = read_confidence(chart)
     if (not e.year or not e.genre) and e.mp3:

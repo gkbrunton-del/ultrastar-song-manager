@@ -389,3 +389,9 @@ def test_learned_octave_survives_a_rerun_without_new_edits(song):
     run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))       # applies +12
     _, logs = run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))   # no new edits
     assert any(m.startswith("Learned from edits:") and "octave +12" in m for m in logs)
+
+
+def test_duet_option_stays_solo_when_one_voice(song):
+    txt, logs = run(song, duet=True)
+    assert any(m.startswith("Duet: the voices don't separate") for m in logs)
+    assert "\nP1\n" not in open(txt, encoding="utf-8").read()

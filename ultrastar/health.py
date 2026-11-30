@@ -58,6 +58,7 @@ def _chart_problems(e, add):
         return
     text, utf8 = _decode(raw)
     hdr, notes, has_end, bad_lines = {}, [], False, 0
+    sections = [[]]               # a duet's P1 and P2 each start again at beat 0
     for ln in text.splitlines():
         s = ln.rstrip("\r")
         if s.startswith("#"):
@@ -67,8 +68,11 @@ def _chart_problems(e, add):
             p = s.split(" ", 4)
             try:
                 notes.append((int(p[1]), int(p[2]), int(p[3])))
+                sections[-1].append(notes[-1])
             except (ValueError, IndexError):
                 bad_lines += 1
+        elif s.strip() in ("P1", "P2", "P3"):
+            sections.append([])
         elif s.strip() == "E":
             has_end = True
             break
@@ -93,10 +97,11 @@ def _chart_problems(e, add):
         add("warning", f"{bad_lines} note line(s) can't be read")
     if not has_end:
         add("warning", "no 'E' line at the end of the notes")
-    if any(b < a for (a, _, _), (b, _, _) in zip(notes, notes[1:])):
+    pairs = [(x, y) for sec in sections for x, y in zip(sec, sec[1:])]
+    if any(b < a for (a, _, _), (b, _, _) in pairs):
         add("warning", "notes are out of order", "sort")
     else:
-        overlaps = sum(1 for (a, la, _), (b, _, _) in zip(notes, notes[1:]) if b < a + la)
+        overlaps = sum(1 for (a, la, _), (b, _, _) in pairs if b < a + la)
         if overlaps:
             add("warning", f"{overlaps} note(s) overlap the next one")
     if any(l <= 0 for _, l, _ in notes):

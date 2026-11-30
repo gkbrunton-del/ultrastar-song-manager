@@ -481,6 +481,15 @@ def generate(opts, log=print):
         if opts.golden:
             k = mark_golden(notes, golden_fraction, opts.title)
             log(f"Golden notes on {k} phrases")
+        if opts.duet:
+            from .chart import assign_singers
+            got = assign_singers(notes)
+            if got:
+                log(f"Duet: {got[0]} lines for singer 1, {got[1]} for singer 2 "
+                    "(split by voice; fix any line with right-click > Singer in the editor)")
+            else:
+                log("Duet: the voices don't separate clearly by pitch - written as a solo "
+                    "chart (give lines to singer 2 in the editor: right-click > Singer)")
 
         name = re.sub(r'[<>:"/\\|?*]', "_", f"{opts.artist} - {opts.title}")
         out = os.path.join(opts.out_dir, name)

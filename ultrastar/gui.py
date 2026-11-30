@@ -59,6 +59,7 @@ def build_editor(parent, root, app):
     forcev = tk.BooleanVar(value=True)
     freestylev = tk.BooleanVar(value=True)
     learnv = tk.BooleanVar(value=True)
+    duetv = tk.BooleanVar(value=False)
     goldpct = tk.StringVar(value="7")
     maxwords = tk.IntVar(value=8)
     from .widgets import Tooltip
@@ -201,7 +202,11 @@ def build_editor(parent, root, app):
             ("Learn from my edits", learnv,
              "Uses what you corrected in the UltraStar File Editor: line starts/ends you keep "
              "moving, how many golden\nnotes you like, and for a song you edited before, "
-             "its offset and octave. Needs a few edited songs."))):
+             "its offset and octave. Needs a few edited songs."),
+            ("Duet (two singers)", duetv,
+             "Splits the lines between two singers by their voice (a man and a woman "
+             "work best) and writes\na duet chart (P1/P2). Stays solo when the voices "
+             "don't separate; fix lines in the editor\nwith right-click > Singer."))):
         cb = ttk.Checkbutton(opts_f, text=text, variable=var)
         cb.grid(row=i % 4, column=i // 4, sticky="w", padx=(0, 18), pady=2)
         Tooltip(cb, tip)
@@ -338,7 +343,7 @@ def build_editor(parent, root, app):
                     use_synced=syncedv.get(), snap_key=snapv.get(),
                     keep_backing=backingv.get(), fine_notes=finev.get(),
                     force_align=forcev.get(), freestyle_adlibs=freestylev.get(),
-                    learn_edits=learnv.get(),
+                    learn_edits=learnv.get(), duet=duetv.get(),
                     golden_fraction=gold, max_line_words=max(3, words),
                     fill_text=(fillword.get().strip() or "nah") if fillv.get() else "")
         o.mp3 = o.mp3.strip().strip('"')

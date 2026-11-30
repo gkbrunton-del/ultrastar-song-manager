@@ -48,14 +48,21 @@ def find_media(chart, header_value, exts, prefer=""):
 
 
 def song_lines(doc):
-    """-> [[{kind, start, end, pitch, text}, ...], ...] one list per lyric line."""
+    """-> [[{kind, start, end, pitch, text, singer}, ...], ...] one list per
+    lyric line, in time order (a duet's two singers' lines interleaved)."""
     lines = []
-    for i, n in enumerate(doc.notes):
-        note = dict(kind=n["kind"], pitch=n["pitch"], text=n["text"],
-                    start=doc.to_sec(n["beat"]), end=doc.to_sec(n["beat"] + n["length"]))
-        if not lines or doc.break_beat(i) is not None:
-            lines.append([])
-        lines[-1].append(note)
+    for s in doc.singers():
+        cur = None
+        for i, n in enumerate(doc.notes):
+            if n.get("singer", 0) != s:
+                continue
+            note = dict(kind=n["kind"], pitch=n["pitch"], text=n["text"], singer=s,
+                        start=doc.to_sec(n["beat"]), end=doc.to_sec(n["beat"] + n["length"]))
+            if cur is None or doc.break_beat(i) is not None:
+                cur = []
+                lines.append(cur)
+            cur.append(note)
+    lines.sort(key=lambda ln: ln[0]["start"])
     return lines
 
 

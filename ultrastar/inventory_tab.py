@@ -28,6 +28,7 @@ FIELDS = {
     "music": (lambda r: r["mp3"], "yes / no (a damaged mp3 counts as no)"),
     "ultrastar": (lambda r: r["chart"], "yes / no: has an UltraStar file"),
     "issue": (lambda r: r["entry"].issue, "known problem, e.g. issue=damaged; issue!= any"),
+    "duet": (lambda r: r["entry"].duet, "yes / no: a chart for two singers"),
     "health": (lambda r: r.get("health", ""),
                "problems the last Health Check found (health= none, health!= some)"),
     "confidence": (lambda r: "" if r["conf"] is None else str(r["conf"]),
