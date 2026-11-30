@@ -5,6 +5,7 @@ pYIN pitch track, Demucs).  Everything here is deterministic numpy, so the
 written chart is compared line by line with tests/baselines/ (refresh it
 on purpose with  python -m pytest --update-baselines  and read the diff)."""
 import os
+import re
 import shutil
 
 import numpy as np
@@ -349,8 +350,8 @@ def test_confidence_score_is_logged_and_kept_in_the_snapshot(song):
 def test_rerun_backs_up_the_old_chart_and_keeps_a_previewstart(song):
     from ultrastar import backups
     txt, _ = run(song)
-    body = open(txt, encoding="utf-8").read().replace("#PREVIEWSTART:9.480",
-                                                       "#PREVIEWSTART:3.000")
+    body = re.sub(r"#PREVIEWSTART:[0-9.]+", "#PREVIEWSTART:3.000",
+                  open(txt, encoding="utf-8").read())
     open(txt, "w", encoding="utf-8").write(body)
     _, logs = run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))
     assert "#PREVIEWSTART:3.000" in open(txt, encoding="utf-8").read()
