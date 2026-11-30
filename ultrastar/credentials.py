@@ -50,12 +50,21 @@ def unseal(token):
     return ""
 
 
-def save_login(site, user, password):
-    """Remember (user, password) for a site ("usdb"); blank user forgets it."""
+def save_login(site, user, password, validated=False):
+    """Remember (user, password) for a site ("usdb"); blank user forgets it.
+    validated: the site accepted them (the app only saves a login that signed
+    in, and only then offers what needs it)."""
     if not user:
         settings.put(f"{site}_login", None)
         return
-    settings.put(f"{site}_login", {"user": user, "password": seal(password)})
+    settings.put(f"{site}_login", {"user": user, "password": seal(password),
+                                   "validated": bool(validated)})
+
+
+def has_valid_login(site):
+    """A saved login the site accepted when it was entered."""
+    got = settings.get(f"{site}_login")
+    return isinstance(got, dict) and bool(got.get("validated")) and load_login(site) is not None
 
 
 def load_login(site):

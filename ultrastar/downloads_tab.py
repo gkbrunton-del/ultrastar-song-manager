@@ -51,6 +51,8 @@ class DownloadsTab:
         usdb_cb = ttk.Checkbutton(add, text="Use the USDB chart when USDB has the song "
                                   "(needs your USDB login)", variable=self.use_usdb)
         usdb_cb.grid(row=3, column=0, sticky="w", pady=(4, 0))
+        self.usdb_cb = usdb_cb
+        self.usdb_login_changed()
         from .widgets import Tooltip
         Tooltip(usdb_cb, "Looks the song up on usdb.animux.de with your own login (Music "
                          "Search > USDB login...).\nWhen it is there, its hand-made chart is "
@@ -282,6 +284,11 @@ class DownloadsTab:
             self.update_buttons()
         self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
 
+    def usdb_login_changed(self):
+        """The USDB tick box works only once a USDB login has signed in."""
+        from .credentials import has_valid_login
+        self.usdb_cb.state(["!disabled"] if has_valid_login("usdb") else ["disabled"])
+
     def add_entry(self, e, artist=None, title=None, year="", genre="", usdb_id=None):
         """Queue one video ({"url", "title", "uploader"}). -> 1 if added.
         artist/title name the song (Music Search knows them); else they are
@@ -435,7 +442,8 @@ class DownloadsTab:
                "year": it.get("year", ""), "genre": it.get("genre", ""),
                "library": self.app.library(), "key": it["key"],
                "generate": self.gen.get(), "opts": opts,
-               "use_usdb": self.use_usdb.get(), "usdb_id": it.get("usdb_id")}
+               "use_usdb": self.use_usdb.get() and self.usdb_cb.instate(["!disabled"]),
+               "usdb_id": it.get("usdb_id")}
         if it.get("repair"):
             job.update(url="", repair=it["repair"], need=it["need"])
         self.job.start(job)

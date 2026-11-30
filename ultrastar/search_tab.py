@@ -46,7 +46,7 @@ SOURCES = (
     ("Most played right now (Last.fm)", "lf_chart", True),
     ("An artist's top songs (ListenBrainz)", "lb_artist", False),
     ("Karaoke favourites (KaraFun)", "kf", False),
-    ("Charts on USDB (your login)", "usdb", False),
+    ("Charts on USDB (your login)", "usdb", False),    # listed once a login signed in
 )
 USDB_HELP = ("Your USDB (usdb.animux.de) login, the free account you download charts "
              "with.\nThe password is kept encrypted for your Windows user in the app's "
@@ -137,7 +137,7 @@ class SearchTab:
         self.source = tk.StringVar(value=SOURCES[0][0])
         ttk.Label(top, text="List").grid(row=0, column=0, sticky="w")
         self.source_box = ttk.Combobox(top, textvariable=self.source, state="readonly",
-                                       values=[s[0] for s in SOURCES], width=36)
+                                       values=self.source_labels(), width=36)
         self.source_box.grid(row=0, column=1, sticky="w", padx=(8, 14))
         self.source_box.bind("<<ComboboxSelected>>", lambda e: self.source_changed())
         self.param_label = ttk.Label(top, text="Year")
@@ -300,11 +300,29 @@ class SearchTab:
         self.status.config(text="Last.fm key saved." if k.strip() else "Last.fm key removed.")
         return bool(k.strip())
 
+    @staticmethod
+    def source_labels():
+        """The lists to offer: USDB only once a USDB login has signed in."""
+        from .credentials import has_valid_login
+        ok = has_valid_login("usdb")
+        return [s[0] for s in SOURCES if s[1] != "usdb" or ok]
+
+    def usdb_login_changed(self):
+        self.source_box.config(values=self.source_labels())
+        if self.source.get() not in self.source_labels():
+            self.source.set(SOURCES[0][0])
+            self.source_changed()
+        if hasattr(self.app, "usdb_login_changed"):
+            self.app.usdb_login_changed()
+
     def ask_usdb_login(self):
-        """The user's own USDB username and password (credentials.py)."""
+        """The user's own USDB username and password (credentials.py).  They
+        are checked by signing in once; only a login USDB accepts is saved,
+        and only then is the USDB list offered."""
         from tkinter import simpledialog
 
         from .credentials import load_login, save_login
+        from .sources import usdb
         old = load_login("usdb")
         user = simpledialog.askstring("USDB login", USDB_HELP + "\n\nUsername:",
                                       parent=self.root, initialvalue=old[0] if old else "")
@@ -314,14 +332,27 @@ class SearchTab:
         if not user:
             save_login("usdb", "", "")
             self.status.config(text="USDB login removed.")
+            self.usdb_login_changed()
             return False
         pw = simpledialog.askstring("USDB login", f"Password for {user}:", show="*",
                                     parent=self.root)
         if not pw:
             return False
-        save_login("usdb", user, pw)
-        self.status.config(text="USDB login saved.")
-        return True
+        self.status.config(text="Signing in to USDB...")
+        self.usdb_btn.state(["disabled"])
+
+        def done(_):
+            self.usdb_btn.state(["!disabled"])
+            save_login("usdb", user, pw, validated=True)
+            self.status.config(text=f"Signed in to USDB as {user}: the list 'Charts on "
+                                    "USDB' is now under List.")
+            self.usdb_login_changed()
+
+        def failed(err):
+            self.usdb_btn.state(["!disabled"])
+            self.status.config(text=f"USDB login not saved: {err}")
+        self.app.run_bg(lambda report: usdb.Client((user, pw)).sign_in(), done, failed)
+        return False
 
     def row(self, key):
         return next((r for r in self.rows if r["key"] == key), None)
@@ -445,9 +476,10 @@ class SearchTab:
             self.status.config(text="That list needs a Last.fm key.")
             return
         if source == "usdb":
-            from .credentials import load_login
-            if not load_login("usdb") and not self.ask_usdb_login():
-                self.status.config(text="Searching USDB needs your USDB login.")
+            from .credentials import has_valid_login
+            if not has_valid_login("usdb"):
+                self.status.config(text="Searching USDB needs your USDB login "
+                                        "(USDB login...).")
                 return
             if not self.param_value():
                 self.status.config(text="Type an artist or a title to look for on USDB.")

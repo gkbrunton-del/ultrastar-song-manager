@@ -179,7 +179,7 @@ def test_download_uses_the_usdb_chart_and_its_video(tmp_path, monkeypatch):
     real = usdb.Client
     monkeypatch.setattr(usdb_mod, "Client",
                         lambda login, **k: real(login, opener=site, sleep=lambda s: None))
-    credentials.save_login("usdb", "me", "pw")
+    credentials.save_login("usdb", "me", "pw", validated=True)
     urls, logs = [], []
     _fake_sources(monkeypatch, urls)
     monkeypatch.setattr(pipeline, "generate", lambda o, log: pytest.fail("must not generate"))
@@ -208,7 +208,43 @@ def test_download_generates_when_not_on_usdb_or_no_login(tmp_path, monkeypatch):
             "generate": True, "opts": Options(mp3=""), "use_usdb": True}
     batch.process_item(dict(base, artist="Blur", title="Song 2", key=1), logs.append)
     assert len(gen) == 1 and site.calls == []                  # no login saved: no USDB
-    credentials.save_login("usdb", "me", "pw")
+    credentials.save_login("usdb", "me", "pw", validated=True)
     batch.process_item(dict(base, artist="Pulp", title="Common People", key=2), logs.append)
     assert len(gen) == 2 and any("not on USDB" in m for m in logs)
     assert urls == ["https://youtu.be/aaaaaaaaaaa"] * 2
+
+
+
+def test_only_a_validated_login_counts():
+    credentials.save_login("usdb", "me", "pw")                  # not checked yet
+    assert credentials.load_login("usdb") and not credentials.has_valid_login("usdb")
+    credentials.save_login("usdb", "me", "pw", validated=True)
+    assert credentials.has_valid_login("usdb")
+
+
+def test_usdb_list_and_tick_box_wait_for_a_validated_login(tmp_path, monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    import types
+
+    from ultrastar import downloads_tab
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        pytest.skip(f"no display: {e}")
+    root.withdraw()
+    try:
+        labels = search_tab.SearchTab.source_labels()
+        assert not any("USDB" in s for s in labels)
+        app = types.SimpleNamespace(root=root, library=lambda: str(tmp_path),
+                                    run_bg=lambda fn, done, failed=None, progress=None:
+                                    done(fn(lambda t: None)))
+        app.options = lambda: None
+        f = tk.Frame(root)
+        dl = downloads_tab.DownloadsTab(f, app)
+        assert dl.usdb_cb.instate(["disabled"])
+        credentials.save_login("usdb", "me", "pw", validated=True)
+        dl.usdb_login_changed()
+        assert not dl.usdb_cb.instate(["disabled"])
+        assert any("USDB" in s for s in search_tab.SearchTab.source_labels())
+    finally:
+        root.destroy()

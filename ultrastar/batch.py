@@ -93,10 +93,10 @@ def usdb_chart(item, log, client=None):
     if not (item.get("usdb_id") or item.get("use_usdb")):
         return None
     try:
-        from .credentials import load_login
+        from .credentials import has_valid_login, load_login
         from .sources import usdb
         if client is None:
-            if not load_login("usdb"):
+            if not has_valid_login("usdb"):
                 if item.get("usdb_id"):
                     log("  (no USDB login saved: generating instead; Music Search > "
                         "USDB login...)")

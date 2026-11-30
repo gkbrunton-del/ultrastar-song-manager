@@ -787,6 +787,7 @@ def run_gui():
                 if i.get("repair") and i["state"] in ("waiting", "working")}
         return out
     app.busy_folders = busy_folders
+    app.usdb_login_changed = downloads.usdb_login_changed
     search = SearchTab(tabs["ms"], app)
 
     def tab_changed(e):
