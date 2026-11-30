@@ -112,6 +112,23 @@ def test_client_signs_in_searches_and_fetches():
     assert c.find("Blur", "Wonderwall") is None
 
 
+def test_find_forgives_case_and_punctuation_and_falls_back_to_the_artist():
+    # "4 Non Blondes - What's Up?" was generated although USDB has it: the
+    # title search finds nothing for another spelling, the artist search does
+    c = client(FakeSite())
+    asked = []
+    row = {"id": 77, "artist": "4 Non Blondes", "title": "What's Up", "rating": 3.0,
+           "views": 5}
+
+    def search(artist="", title="", limit=100):
+        asked.append((artist, title))
+        return [row] if artist else []
+    c.search = search
+    assert c.find("4 non blondes", "Whats Up?")["id"] == 77
+    assert asked == [("", "Whats Up?"), ("", "Whats Up"), ("4 non blondes", "")]
+    assert c.find("4 Non Blondes", "Dear Mr. President") is None
+
+
 def test_client_signs_in_again_when_the_session_runs_out():
     site = FakeSite(expire_after=2)
     c = client(site)

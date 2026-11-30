@@ -144,6 +144,11 @@ class VideoSource:
     frame by frame while playing and only seeks on a jump."""
 
     def __init__(self, path):
+        # ffmpeg inside OpenCV prints harmless decoder notes for many YouTube
+        # H.264 files ("[h264 @ ...] mmco: unref short failure"); keep the
+        # console quiet (read once, when OpenCV's video backend starts)
+        os.environ.setdefault("OPENCV_FFMPEG_LOGLEVEL", "-8")      # AV_LOG_QUIET
+        os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
         import cv2
         self.cv2 = cv2
         self.cap = cv2.VideoCapture(path)

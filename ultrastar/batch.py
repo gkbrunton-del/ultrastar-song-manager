@@ -91,15 +91,17 @@ def usdb_chart(item, log, client=None):
     -> dict(id, text, video) or None (not there, no login, or USDB failed:
     the song is then generated as before)."""
     if not (item.get("usdb_id") or item.get("use_usdb")):
+        if "use_usdb" in item:               # from the Downloads tab: say why not
+            log("  USDB not checked: 'Use the USDB chart' is off or no USDB login is "
+                "saved (Music Search > USDB login...)")
         return None
     try:
         from .credentials import has_valid_login, load_login
         from .sources import usdb
         if client is None:
             if not has_valid_login("usdb"):
-                if item.get("usdb_id"):
-                    log("  (no USDB login saved: generating instead; Music Search > "
-                        "USDB login...)")
+                log("  (no USDB login saved: generating instead; Music Search > "
+                    "USDB login...)")
                 return None
             client = usdb.Client(lambda: load_login("usdb"))
         song_id = item.get("usdb_id")

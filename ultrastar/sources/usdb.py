@@ -204,16 +204,33 @@ class Client:
         return self.page("index.php", {"link": "detail", "id": str(int(song_id))})
 
     def find(self, artist, title):
-        """The best USDB chart of this exact song (same tidied artist and
-        title; the best rated, then the most viewed), or None."""
+        """The best USDB chart of this song (the same artist and title once
+        tidied: case, punctuation, "The", "(Remastered)"... don't matter; the
+        best rated, then the most viewed), or None.  Searches by title first,
+        then by artist: USDB's title search misses titles written with other
+        punctuation ("What's Up?" / "Whats Up")."""
         from .. import songmatch
-        a, t = songmatch.norm_artist(artist), songmatch.norm_title(title)
         bare = re.sub(r"\s*[(\[][^)\]]*[)\]]", "", title).strip() or title  # "(Remastered)"
-        hits = [r for r in self.search(title=bare, limit=50)
-                if songmatch.norm_title(r["title"]) == t
-                and songmatch.norm_artist(r["artist"]) == a]
-        hits.sort(key=lambda r: (-r["rating"], -r["views"], r["id"]))
-        return hits[0] if hits else None
+        plain = re.sub(r"[^\w\s]", " ", bare)
+        plain = re.sub(r"\s+", " ", plain).strip()
+        queries = [dict(title=bare)]
+        if plain and plain != bare:
+            queries.append(dict(title=plain))
+        queries.append(dict(artist=artist))
+        seen = set()
+        for q in queries:
+            rows = [r for r in self.search(limit=100, **q) if r["id"] not in seen]
+            seen |= {r["id"] for r in rows}
+            hits = []
+            for r in rows:
+                idx = songmatch.LibraryIndex()
+                idx.add(f"{r['artist']} - {r['title']}", r["artist"], r["title"])
+                if idx.lookup(artist, title)[0] == "have":
+                    hits.append(r)
+            if hits:
+                hits.sort(key=lambda r: (-r["rating"], -r["views"], r["id"]))
+                return hits[0]
+        return None
 
 
 def local_chart(text, mp3, video="", cover="", own_video=True):

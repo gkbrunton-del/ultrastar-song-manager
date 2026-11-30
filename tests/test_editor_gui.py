@@ -349,3 +349,23 @@ def test_an_edge_close_to_another_note_snaps_to_it(ed):
     assert ed.doc.by_id(nid)["beat"] == 16
     ed.release(start[0] - ppb(ed) * 7, start[1])
     assert ed.doc.by_id(nid)["beat"] == 16
+
+
+def test_arrows_move_through_lines_not_a_forgotten_selection(ed):
+    # a note left selected must not move when Right is pressed to go on
+    n = ed.doc.notes[0]
+    ed.select([n["id"]])
+    ed.seek(0.0)
+    starts = sorted(s for s, _e, _t in ed.song["lines"])
+    ed.cv.event_generate("<Right>")                   # to the first line (GAP 1 s)
+    assert ed.doc.notes[0]["beat"] == 0
+    assert ed.position() == pytest.approx(starts[0] - 0.5, abs=0.05)
+    ed.cv.event_generate("<Right>")                   # to the second line
+    assert ed.position() == pytest.approx(starts[1] - 0.5, abs=0.05)
+    assert ed.doc.notes[0]["beat"] == 0
+    ed.cv.event_generate("<Left>")
+    assert ed.position() == pytest.approx(0.0, abs=0.6)
+    ed.cv.event_generate("<Control-Right>")           # Ctrl+arrow moves the note
+    assert ed.doc.by_id(n["id"])["beat"] == 1
+    ed.win.event_generate("<Escape>")
+    assert ed.sel == set()

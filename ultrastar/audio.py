@@ -3,6 +3,7 @@ import glob
 import os
 import subprocess
 import sys
+import time
 
 import numpy as np
 
@@ -32,7 +33,11 @@ def separate_vocals(mp3, workdir, log):
             "https://download.pytorch.org/whl/cu126")
     attempts.append(("CPU", ["-d", "cpu", "--overlap", "0.1"]))
     for label, extra in attempts:
+        if label == "CPU" and has_cuda:
+            log("  Falling back to the CPU: this is the slow part (several minutes, "
+                "all cores busy).")
         log(f"Separating vocals with Demucs on {label}...")
+        t0 = time.monotonic()
         cmd = [sys.executable, "-m", "demucs", "--two-stems=vocals", *extra,
                "-o", workdir, mp3]
         try:
@@ -44,6 +49,7 @@ def separate_vocals(mp3, workdir, log):
         hits = [h for h in glob.glob(os.path.join(workdir, "**", "vocals.*"), recursive=True)
                 if os.path.getsize(h) > 0]
         if hits:
+            log(f"  Demucs on {label} took {time.monotonic() - t0:.0f} s")
             if r.returncode != 0:
                 # the vocals were written, then something failed on the way
                 # out (a CUDA clean-up crash): the separation itself is done

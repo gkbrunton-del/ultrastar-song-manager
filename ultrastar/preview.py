@@ -151,8 +151,9 @@ HELP = ("Click a note to select (Ctrl/Shift adds). Drag a note to move it; "
         "click empty space or the time ruler to seek. Double-click empty space "
         "to add a note, double-click a note to edit its text. Right-click for more.\n\n"
         "Del  delete      Up/Down  pitch (Shift: octave)\n"
-        "Left/Right  move (no selection: seek 5 s)\n"
-        "Shift+Left/Right  length\n"
+        "Left/Right  previous/next lyric line (never moves notes)\n"
+        "Ctrl+Left/Right  move the selected notes a beat\n"
+        "Shift+Left/Right  length    Esc  select nothing\n"
         "N G F R  normal/golden/freestyle/rap\n"
         "L  line break    S  split    M  merge\n"
         "Tab  next note   P  play from note\n"
@@ -357,7 +358,7 @@ class ChartEditor:
             "kind": "Normal notes score by pitch; Golden ones score extra; Freestyle "
                     "is sung but not scored;\nRap scores the timing only (no pitch). "
                     "Keys: N G F R.",
-            "beat": "Where the note starts, in beats from GAP. Left/Right arrows nudge "
+            "beat": "Where the note starts, in beats from GAP. Ctrl+Left/Right nudge "
                     "it; dragging works too.",
             "length": "How long the note is held, in beats (seconds shown beside). "
                       "Shift+Left/Right changes it.",
@@ -687,12 +688,18 @@ class ChartEditor:
         b("<Down>", lambda: self.nudge(dpitch=-1))
         b("<Shift-Up>", lambda: self.nudge(dpitch=12))
         b("<Shift-Down>", lambda: self.nudge(dpitch=-12))
-        b("<Left>", lambda: self.nudge(dbeat=-1) if self.sel else self.seek(self.position() - 5))
-        b("<Right>", lambda: self.nudge(dbeat=1) if self.sel else self.seek(self.position() + 5))
+        # plain arrows move through the song, never a note left selected by
+        # mistake (or by Follow); Ctrl+arrows move the selected notes
+        b("<Left>", lambda: self.step_line(-1))
+        b("<Right>", lambda: self.step_line(1))
+        b("<Control-Left>", lambda: self.nudge(dbeat=-1))
+        b("<Control-Right>", lambda: self.nudge(dbeat=1))
         b("<Shift-Left>", lambda: self.stretch(-1))
         b("<Shift-Right>", lambda: self.stretch(1))
         b("<Home>", lambda: self.seek(0))
         b("<Escape>", lambda: self.select([]))
+        # Esc anywhere in the window (not only on the roll) selects nothing
+        self.win.bind("<Escape>", lambda e: self.escape(e))
         b("<Control-a>", lambda: self.select(n["id"] for n in self.doc.notes))
         b("<Tab>", lambda: self.step_selection(1))
         b("<Shift-Tab>", lambda: self.step_selection(-1))
@@ -713,6 +720,28 @@ class ChartEditor:
                         ("m", self.merge_selected), ("p", self.play_selected)):
             b(key, fn)
             b(key.upper(), fn)
+
+    def escape(self, e):
+        if isinstance(e.widget, (self.ttk.Entry, self.tk.Entry, self.ttk.Spinbox)):
+            return None                       # the field's own Esc (undo typing) runs
+        self.select([])
+        self.cv.focus_set()
+        return "break"
+
+    def step_line(self, d):
+        """Left/Right: to the start of the previous/next lyric line (half a
+        second before it, so its first note is heard)."""
+        t = self.position()
+        starts = sorted(s for s, _e, _txt in self.song["lines"])
+        if d > 0:
+            nxt = [s for s in starts if s - 0.5 > t + 0.05]
+            target = nxt[0] - 0.5 if nxt else self.duration
+        else:
+            prev = [s for s in starts if s - 0.5 < t - 0.6]
+            target = prev[-1] - 0.5 if prev else 0.0
+        target = max(0.0, target)
+        self.seek(target)
+        self.scroll_to(target)
 
     def _space(self, e):
         if isinstance(e.widget, (self.ttk.Entry, self.tk.Entry)):
