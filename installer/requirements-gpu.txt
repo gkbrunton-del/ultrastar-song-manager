@@ -1,0 +1,5 @@
+# Whisper (faster-whisper / CTranslate2) on an NVIDIA GPU needs these CUDA 12
+# libraries; ultrastar/gpu.py makes their DLLs visible at start-up.
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cudnn-cu12==9.28.1.4
+nvidia-cuda-nvrtc-cu12==12.9.86

@@ -1,0 +1,27 @@
+# The quick test suite (python run_tests.py) on Windows with the CPU build of
+# PyTorch, for every push and pull request.  The real-song accuracy check needs
+# the song library, so it only runs on the developer's PC (run_tests.py full).
+name: Tests
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  quick:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Libraries
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch==2.7.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r installer/requirements-lock.txt pytest pytest-cov
+      - name: Tests
+        run: python run_tests.py
