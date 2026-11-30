@@ -18,6 +18,66 @@ from .sources import audio_extract, cover, songinfo, video
 TARGET = "ultrastar.batch:process_item"
 STATUS = "@status "
 SKIPPED = "skipped:"
+LYRICS_WARN = "WARNING: lyrics don't fit"   # log prefix the Downloads tab looks for
+LYRIC_FIT_S = 10.0     # LRCLIB's song length may differ this much from the download
+LYRIC_END_S = 2.0      # the last synced line may start this far past the end
+
+
+def lyric_end(synced):
+    """Time (s) of the last sung line in LRC text, or None."""
+    from .lyrics import parse_lrc
+    times = [t for t, body in parse_lrc(synced or "") if body.strip()]
+    return max(times) if times else None
+
+
+def lyrics_fit(version, audio_s):
+    """Does one LRCLIB version (a fetch_lyrics dict) fit a recording of
+    audio_s seconds?  -> (True, "") or (False, why)."""
+    dur, end = version.get("duration"), lyric_end(version.get("synced"))
+    if dur and abs(dur - audio_s) > LYRIC_FIT_S:
+        return False, f"the lyrics are timed for a {dur:.0f} s version, the download is " \
+                      f"{audio_s:.0f} s"
+    if end is not None and end > audio_s + LYRIC_END_S:
+        return False, f"the last synced line is at {end:.0f} s but the download ends at " \
+                      f"{audio_s:.0f} s"
+    return True, ""
+
+
+def check_lyrics(mp3, artist, title, log, fetch=None, length=None):
+    """After a download: are there time-synced lyrics that fit its length?
+    A music-video cut (long intro, skit, shortened ending) puts every synced
+    line in the wrong place.  Logs what it found; when no version fits, a
+    LYRICS_WARN line.  -> dict(ok, note); ok is None when nothing could be
+    checked (no lyrics online, unknown length).  Never raises."""
+    try:
+        if length is None:
+            from .pipeline import header_duration
+            length = header_duration(mp3)
+        if not length:
+            return {"ok": None, "note": "length unknown"}
+        if fetch is None:
+            from .lyrics import fetch_lyrics as fetch
+        got = fetch(artist, title, length, log)
+        versions = [v for v in ([got] + list(got.get("others") or []) if got else [])
+                    if v.get("synced")]
+        if not versions:
+            return {"ok": None, "note": "no time-synced lyrics online"}
+        checks = [(v, *lyrics_fit(v, length)) for v in versions]
+        if checks[0][1]:
+            log(f"  lyrics fit the download ({length:.0f} s)")
+            return {"ok": True, "note": ""}
+        why = checks[0][2]
+        if any(ok for _, ok, _ in checks[1:]):
+            log(f"  the first LRCLIB version doesn't fit ({why}); another one does, and "
+                "generating compares them with what is heard")
+            return {"ok": True, "note": why}
+        log(f"{LYRICS_WARN} the downloaded song: {why}. The video may be another edit "
+            "(long intro, music-video cut). Check the chart, or pick another video "
+            "(Music Search > Choose Video...).")
+        return {"ok": False, "note": why}
+    except Exception as e:                       # a check: never stop a download
+        log(f"  (couldn't check the lyrics against the song length: {e})")
+        return {"ok": None, "note": str(e)}
 
 
 def work_dir(library, key):
@@ -77,6 +137,8 @@ def process_item(item, log=print):
         shutil.rmtree(work, ignore_errors=True)
     log(f"Wrote {final}")
     tag_year_genre(final, artist, title, item.get("year", ""), item.get("genre", ""), log)
+    status("Checking lyrics timing")
+    check_lyrics(os.path.join(final, name + ".mp3"), artist, title, log)
     if not item.get("generate") or item.get("opts") is None:
         return final
     status("Generating UltraStar file")

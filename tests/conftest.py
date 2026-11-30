@@ -30,6 +30,20 @@ def _no_online_year_genre(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_online_lyrics_check(monkeypatch):
+    """Downloads check the synced lyrics against the song length online
+    (batch.check_lyrics); tests of it pass their own fetch."""
+    from ultrastar import batch
+    real = batch.check_lyrics
+
+    def offline(mp3, artist, title, log, fetch=None, length=None):
+        if fetch is None:
+            return {"ok": None, "note": "offline (tests)"}
+        return real(mp3, artist, title, log, fetch=fetch, length=length)
+    monkeypatch.setattr(batch, "check_lyrics", offline)
+
+
+@pytest.fixture(autouse=True)
 def _private_settings_file(tmp_path_factory, monkeypatch):
     from ultrastar import settings, theme
     d = tmp_path_factory.mktemp("settings")

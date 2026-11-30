@@ -448,6 +448,8 @@ class DownloadsTab:
                         if it:
                             self.set_state(it, "working", text[len(batch.STATUS):])
                     else:
+                        if it and text.startswith(batch.LYRICS_WARN):
+                            it["lyrics_warn"] = True
                         self.log(text)
                     continue
                 if it is None:
@@ -463,8 +465,10 @@ class DownloadsTab:
                             " + new UltraStar file" if res.endswith(".txt") else ""))
                         self.log(f"Done: repaired {os.path.basename(it['repair'])}")
                     else:
-                        self.set_state(it, "done", "Done" if res.endswith(".txt")
-                                       else "Done (no UltraStar file)")
+                        self.set_state(it, "done", ("Done" if res.endswith(".txt")
+                                                    else "Done (no UltraStar file)")
+                                       + (" - lyrics may not fit this video"
+                                          if it.get("lyrics_warn") else ""))
                         self.log(f"Done: {song_name(it['artist'], it['title'])}")
                 elif kind == "stopped":
                     self.set_state(it, "stopped", "Stopped")

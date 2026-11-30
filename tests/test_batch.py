@@ -174,3 +174,56 @@ def test_process_item_passes_year_and_genre_on(tmp_path, monkeypatch):
                         "generate": False, "opts": None}, lambda m: None)
     assert seen == [("Oasis", "1995", "Britpop")]
 
+
+
+
+# ---- does the downloaded song fit its synced lyrics? -----------------------
+LRC = "[00:10.00] First line\n[00:20.00] Second line\n[03:20.00] Last line\n[03:40.00]\n"
+
+
+def _fetch(main, *others):
+    return lambda artist, title, length, log: dict(main, others=list(others))
+
+
+def test_lyrics_fit_the_download():
+    logs = []
+    got = batch.check_lyrics("x.mp3", "A", "T", logs.append, length=215.0,
+                             fetch=_fetch({"synced": LRC, "duration": 214}))
+    assert got["ok"] is True and any("lyrics fit the download" in m for m in logs)
+    assert batch.lyric_end(LRC) == 200.0                  # the empty end marker is ignored
+
+
+def test_lyrics_for_a_longer_edit_are_flagged():
+    logs = []
+    got = batch.check_lyrics("x.mp3", "A", "T", logs.append, length=185.0,
+                             fetch=_fetch({"synced": LRC, "duration": 214}))
+    assert got["ok"] is False and "214 s version" in got["note"]
+    assert any(m.startswith(batch.LYRICS_WARN) for m in logs)
+
+
+def test_last_line_after_the_end_is_flagged_even_with_matching_duration():
+    ok, why = batch.lyrics_fit({"synced": LRC, "duration": 195}, 196.0)
+    assert not ok and "last synced line is at 200 s" in why
+    assert batch.lyrics_fit({"synced": LRC}, 205.0) == (True, "")
+
+
+def test_another_version_that_fits_is_reported_not_warned():
+    logs = []
+    short = "[00:05.00] First line\n[02:50.00] Last line\n"
+    got = batch.check_lyrics("x.mp3", "A", "T", logs.append, length=185.0,
+                             fetch=_fetch({"synced": LRC, "duration": 214},
+                                          {"synced": short, "duration": 184}))
+    assert got["ok"] is True and not any(m.startswith(batch.LYRICS_WARN) for m in logs)
+    assert any("another one does" in m for m in logs)
+
+
+def test_nothing_to_check_without_synced_lyrics_or_length():
+    plain = lambda a, t, n, log: {"plain": "la la", "synced": None, "others": []}  # noqa: E731
+    assert batch.check_lyrics("x.mp3", "A", "T", print, fetch=plain, length=100)["ok"] is None
+    assert batch.check_lyrics("x.mp3", "A", "T", print, fetch=lambda *a: None,
+                              length=100)["ok"] is None
+    assert batch.check_lyrics("x.mp3", "A", "T", print, fetch=plain, length=0)["ok"] is None
+
+    def boom(*a):
+        raise OSError("offline")
+    assert batch.check_lyrics("x.mp3", "A", "T", print, fetch=boom, length=100)["ok"] is None
