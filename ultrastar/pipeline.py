@@ -77,6 +77,24 @@ def add_year_genre(meta, opts, log):
             f"({info['source']})")
 
 
+def _learned(notes, opts, log):
+    """Corrections learned from earlier Chart Editor edits (learn.py), applied
+    before quantizing.  -> (golden fraction to use, what was applied: kept in
+    the snapshot so the next lesson is measured against the raw generator)."""
+    try:
+        from . import learn
+        name = re.sub(r'[<>:"/\\|?*]', "_", f"{opts.artist} - {opts.title}")
+        # the chart this run replaces may hold fresh edits: learn them first
+        learn.record(os.path.join(opts.out_dir, name, name + ".txt"), log)
+        if not opts.learn_edits:
+            return opts.golden_fraction, {}
+        adj = learn.adjustments(opts.out_dir, name)
+        return learn.apply(notes, adj, opts.golden_fraction, log), adj
+    except Exception as e:                       # never stop a run for this
+        log(f"  (couldn't use what was learned from edits: {e})")
+        return opts.golden_fraction, {}
+
+
 def _feedback_archive(txt, log):
     """Before overwriting a chart: keep it if it was edited by hand (feedback.py)."""
     try:
@@ -419,10 +437,11 @@ def generate(opts, log=print):
             k = mark_freestyle(notes)
             if k:
                 log(f"  {k} ad-lib lines (words not in the lyrics) made freestyle")
+        golden_fraction, learned = _learned(notes, opts, log)
         gap_s = notes[0].t0
         quantize(notes, gap_s, bpm)
         if opts.golden:
-            k = mark_golden(notes, opts.golden_fraction, opts.title)
+            k = mark_golden(notes, golden_fraction, opts.title)
             log(f"Golden notes on {k} phrases")
 
         name = re.sub(r'[<>:"/\\|?*]', "_", f"{opts.artist} - {opts.title}")
@@ -450,7 +469,8 @@ def generate(opts, log=print):
                                            notes=len(notes), isolated=isolated,
                                            lyrics_source=("file" if opts.lyrics else
                                                           "lrclib" if lyric_lines else "whisper"),
-                                           synced=bool(windows), confidence=conf), log)
+                                           synced=bool(windows), confidence=conf,
+                                           learned=learned), log)
         log(f"Done: {len(notes)} notes -> {txt}")
         return txt
     finally:

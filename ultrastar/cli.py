@@ -48,6 +48,8 @@ def main():
                          "lines (default nah)")
     ap.add_argument("--no-force-align", action="store_true",
                     help="keep Whisper's word times (skip the wav2vec2 forced alignment)")
+    ap.add_argument("--no-learn", action="store_true",
+                    help="don't use what Chart Editor edits of earlier charts taught")
     ap.add_argument("--no-fill", action="store_true",
                     help="don't fill wordless sung passages (needs vocal isolation anyway)")
     ap.add_argument("--preview", "--edit", dest="preview", metavar="FILE", nargs="?",
@@ -86,6 +88,7 @@ def main():
                      golden_fraction=a.golden_fraction, max_line_words=a.max_line_words,
                      keep_backing=a.keep_backing,
                      force_align=not a.no_force_align,
+                     learn_edits=not a.no_learn,
                      fill_text="" if a.no_fill else a.fill_text))
     if a.preview:
         show_preview(txt, a.ref)

@@ -353,3 +353,36 @@ def test_rerun_backs_up_the_old_chart_and_keeps_a_previewstart(song):
     assert "#PREVIEWSTART:3.000" in open(txt, encoding="utf-8").read()
     [b] = backups.list_backups(txt)
     assert b["reason"] == "before Generate" and any("backed up" in m for m in logs)
+
+
+def _raise_octave(txt):
+    out = []
+    for ln in open(txt, encoding="utf-8").read().splitlines():
+        p = ln.split(" ", 4)
+        if len(p) >= 4 and p[0] in (":", "*", "F"):
+            p[3] = str(int(p[3]) + 12)
+            ln = " ".join(p)
+        out.append(ln)
+    open(txt, "w", encoding="utf-8").write("\n".join(out) + "\n")
+
+
+def test_regenerating_an_edited_song_keeps_what_the_edit_taught(song):
+    txt, _ = run(song)
+    first = [w["p"] for w in sung_words(txt)]
+    _raise_octave(txt)                                  # the person moved it up an octave
+    _, logs = run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))
+    assert any("learned from your edits" in m for m in logs)
+    assert any(m.startswith("Learned from edits:") and "octave +12" in m for m in logs)
+    again = [w["p"] for w in sung_words(txt)]
+    assert [round(float(np.median(a))) + 12 for a in first] == \
+        [round(float(np.median(b))) for b in again]
+    _, logs = run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"), learn_edits=False)
+    assert not any(m.startswith("Learned from edits:") for m in logs)
+
+
+def test_learned_octave_survives_a_rerun_without_new_edits(song):
+    txt, _ = run(song)
+    _raise_octave(txt)
+    run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))       # applies +12
+    _, logs = run(song, mp3=str(song["out"] / NAME / f"{NAME}.mp3"))   # no new edits
+    assert any(m.startswith("Learned from edits:") and "octave +12" in m for m in logs)

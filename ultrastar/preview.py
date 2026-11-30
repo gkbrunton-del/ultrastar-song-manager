@@ -1282,6 +1282,10 @@ class ChartEditor:
         msg = "Saved " + os.path.basename(self.doc.path)
         if bak:
             msg += "  (original kept as " + os.path.basename(bak) + ")"
+        from .learn import record                 # what the edits teach the generator
+        learned = record(self.doc.path)
+        if learned:
+            msg += "; " + learned
         self.info_lbl.config(text=msg)
         self.refresh_ui()
         return True

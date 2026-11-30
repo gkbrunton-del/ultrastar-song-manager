@@ -68,6 +68,7 @@ class Options:
                                  # alignment (needs torchaudio + vocal isolation)
     fine_notes: bool = True      # split held syllables into pitch steps, start
                                  # notes at the consonant, hold line ends
+    learn_edits: bool = True     # use what Chart Editor edits taught (learn.py)
     fill_text: str = "nah"       # wordless singing: used when Whisper heard no
                                  # "ooh"/"la"/"yeah" there ("" = don't fill)
     extra: dict = field(default_factory=dict)
