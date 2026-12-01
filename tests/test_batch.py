@@ -227,3 +227,35 @@ def test_nothing_to_check_without_synced_lyrics_or_length():
     def boom(*a):
         raise OSError("offline")
     assert batch.check_lyrics("x.mp3", "A", "T", print, fetch=boom, length=100)["ok"] is None
+
+
+def test_new_video_for_the_old_music_gets_its_videogap(tmp_path, monkeypatch):
+    from ultrastar import library, videosync
+    calls, logs, compared = [], [], []
+    fake_sources(monkeypatch, calls)
+    monkeypatch.setattr(library, "send_to_trash", lambda p: os.remove(p))
+    folder = tmp_path / "A - B"
+    folder.mkdir()
+    (folder / "A - B.mp3").write_bytes(b"m")
+    (folder / "A - B.mp4").write_bytes(b"old video")
+    chart = folder / "A - B.txt"
+    chart.write_text("#ARTIST:A\n#TITLE:B\n#MP3:A - B.mp3\n#VIDEO:A - B.mp4\n#VIDEOGAP:0\n"
+                     "#BPM:300\n: 0 1 1 x\nE\n")
+
+    def offset(music, video, ffmpeg):
+        compared.append((os.path.basename(music), open(video, "rb").read()))
+        return 1.75, 0.8
+    monkeypatch.setattr(videosync, "video_offset", offset)
+    item = {"repair": str(folder), "need": ["video"], "url": "https://youtu.be/better",
+            "library": str(tmp_path), "generate": True, "opts": Options(mp3="")}
+    assert batch.process_item(item, logs.append) == str(folder)
+    assert compared == [("A - B.mp3", b"video")]       # the download, with its sound
+    text = chart.read_text()
+    assert "#VIDEOGAP:1.75" in text and "#VIDEO:A - B.mp4" in text and ": 0 1 1 x" in text
+    assert (folder / "A - B.mp4").read_bytes() == b"silent"
+    assert any("the music starts 1.75 s into the new video" in m for m in logs)
+    # a video whose sound doesn't match: gap 0 and a warning
+    monkeypatch.setattr(videosync, "video_offset", lambda m, v, f: (0.0, 0.1))
+    batch.process_item(item, logs.append)
+    assert "#VIDEOGAP:0\n" in chart.read_text()
+    assert any("doesn't clearly match" in m for m in logs)

@@ -495,3 +495,17 @@ def test_repairs_and_finished_downloads_feed_the_queues(dl, monkeypatch):
     assert t.genq_btn.instate(["!disabled"])
     t.add_to_generator()
     assert generated == ["A - One"] and (d / "A - One.txt.bak").exists()
+
+
+def test_replacing_a_video_queues_just_the_video_with_the_chosen_link(dl):
+    from ultrastar import library
+    t = dl.tab
+    d = make_song(dl.lib, "A - One")
+    e = library.read_song(str(d))
+    assert t.add_repair(e, ["video"], "https://youtu.be/better") == 1
+    it = t.items[-1]
+    assert it["url"] == "https://youtu.be/better" and "new video" in it["status"]
+    t.start()
+    job = t.job.started[0]
+    assert job["repair"] == str(d) and job["need"] == ["video"]
+    assert job["url"] == "https://youtu.be/better"

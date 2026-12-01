@@ -215,7 +215,8 @@ def repair_item(item, log=print):
     again into its folder.  item: dict(repair=<song folder>, need=["video",
     "mp3"], url (blank: the video ytmatch picks for the song), library, key,
     generate, opts).  Replaced files go to the Recycle Bin; the chart's #MP3 /
-    #VIDEO tags follow the new files.  New music + generate -> a new chart
+    #VIDEO tags follow the new files.  A new video for the folder's old music
+    gets the #VIDEOGAP that lines its sound up with that music (videosync).  New music + generate -> a new chart
     (the old one kept as .bak).  -> chart path or the folder."""
     from . import library as lib
     from .sources import ytmatch
@@ -252,6 +253,12 @@ def repair_item(item, log=print):
             status("Extracting MP3")
             new["mp3"] = audio_extract.extract_mp3(path, os.path.join(work, name + ".mp3"),
                                                    e.artist, e.title, ffmpeg=ffmpeg)
+        gap = None
+        if "video" in need and "mp3" not in need and e.mp3 and os.path.isfile(e.mp3):
+            status("Lining the video up with the music")
+            gap = video_gap(e.mp3, path, ffmpeg, log)
+        elif "video" in need:
+            gap = 0.0                        # music and video from the same upload
         if "video" in need:
             status("Removing sound from video")
             new["video"] = audio_extract.silent_video(path, os.path.join(work, name + ".mp4"),
@@ -267,6 +274,8 @@ def repair_item(item, log=print):
             if e.chart:
                 lib.set_header_tag(e.chart, "MP3" if kind == "mp3" else "VIDEO",
                                    os.path.basename(dst))
+        if e.chart and "video" in new and gap is not None:
+            lib.set_header_tag(e.chart, "VIDEOGAP", f"{gap:g}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
     lib.clear_issue(folder)
@@ -284,6 +293,27 @@ def repair_item(item, log=print):
     opts.out_dir, opts.lyrics = os.path.dirname(os.path.normpath(folder)), ""
     opts.artist, opts.title = (f_artist, f_title) if sep else (e.artist, e.title)
     return pipeline.generate(opts, log)
+
+
+def video_gap(music, video_file, ffmpeg, log=print):
+    """#VIDEOGAP (seconds) for showing video_file with the song's music, from
+    where their sound matches; 0 (with a warning) when it can't tell."""
+    from . import videosync
+    try:
+        gap, sure = videosync.video_offset(music, video_file, ffmpeg)
+    except Exception as ex:                  # noqa: BLE001 - the video is still used
+        log(f"  WARNING: couldn't compare the video's sound with the music ({ex}); "
+            "#VIDEOGAP set to 0 - check it in Preview Song")
+        return 0.0
+    if sure < videosync.MIN_SURE:
+        log(f"  WARNING: the video's sound doesn't clearly match the music (match "
+            f"{sure:.2f}); #VIDEOGAP set to 0 - check it in Preview Song")
+        return 0.0
+    when = ("the new video starts with the music" if abs(gap) < 0.05 else
+            f"the music starts {gap:.2f} s into the new video" if gap > 0 else
+            f"the new video starts {-gap:.2f} s into the music")
+    log(f"  {when}: #VIDEOGAP {gap:g} (match {sure:.2f})")
+    return gap
 
 
 def tag_year_genre(folder, artist, title, year="", genre="", log=print):

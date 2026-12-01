@@ -329,19 +329,21 @@ class DownloadsTab:
         self.app.run_bg(lambda report: songinfo.lookup(artist, title), done,
                         lambda err: None)
 
-    def add_repair(self, entry, need):
+    def add_repair(self, entry, need, url=""):
         """Queue a library song to have its video and/or music ("video", "mp3")
-        downloaded again (Inventory > Repair).  The video is the one Music
-        Search would pick (sources/ytmatch.py), found when the item runs.
-        -> 1 if added."""
+        downloaded again (Inventory > Repair / Replace Video, Music Search).
+        url: the video to use; blank = the one Music Search would pick
+        (sources/ytmatch.py), found when the item runs.  -> 1 if added."""
         if any(i.get("repair") == entry.folder and i["state"] not in FINISHED + ("failed",)
                for i in self.items):
             return 0
         what = " + ".join({"video": "video", "mp3": "music"}[n] for n in need)
-        it = {"key": self.next_key, "url": "(finds the video)", "artist": entry.artist,
+        if url and list(need) == ["video"]:
+            what = "new video"
+        it = {"key": self.next_key, "url": url or "(finds the video)", "artist": entry.artist,
               "title": entry.title, "year": entry.year, "genre": entry.genre,
-              "repair": entry.folder, "need": list(need), "state": "waiting",
-              "status": f"Waiting (repair: {what})"}
+              "repair": entry.folder, "need": list(need), "repair_url": url,
+              "state": "waiting", "status": f"Waiting (repair: {what})"}
         self.next_key += 1
         self.items.append(it)
         self.show(it)
@@ -360,7 +362,9 @@ class DownloadsTab:
                 os.path.exists(os.path.join(lib, song_name(it["artist"], it["title"]))):
             self.set_state(it, "skipped", "Skipped: already in the library")
             self.log(f"WARNING: {song_name(it['artist'], it['title'])} is already in the "
-                     "library; it won't be downloaded (delete the folder to make it again).")
+                     "library; it won't be downloaded again. To use this video instead, "
+                     "select the song on the UltraStar Inventory tab and press Replace "
+                     "Video... (or Add to Downloads on Music Search).")
             return True
         return False
 
@@ -445,7 +449,7 @@ class DownloadsTab:
                "use_usdb": self.use_usdb.get() and self.usdb_cb.instate(["!disabled"]),
                "usdb_id": it.get("usdb_id")}
         if it.get("repair"):
-            job.update(url="", repair=it["repair"], need=it["need"])
+            job.update(url=it.get("repair_url") or "", repair=it["repair"], need=it["need"])
         self.job.start(job)
         self.status.config(text=f"Working on {song_name(it['artist'], it['title'])}")
         self.update_buttons()

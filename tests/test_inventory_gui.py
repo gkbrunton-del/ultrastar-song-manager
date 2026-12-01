@@ -466,3 +466,44 @@ def test_list_shows_before_the_mp3_tags_are_read(tmp_path, root, monkeypatch):
     assert [(r["title"], r["year"], r["genre"]) for r in inv.table.rows] == [
         ("One", "1999", "Pop")]
     assert not inv.scanning and inv.status.cget("text") == ""
+
+
+def test_replace_video_dialog_queues_the_picked_or_pasted_video(tmp_path, root, monkeypatch):
+    from tkinter import ttk
+
+    from ultrastar.sources import ytmatch
+    song(tmp_path, "A - One")
+    cands = [{"url": "https://www.youtube.com/watch?v=a", "title": "A - One (Official)",
+              "channel": "A", "duration": 200, "why": "official"},
+             {"url": "https://www.youtube.com/watch?v=b", "title": "A - One (Live)",
+              "channel": "x", "duration": 260, "why": "live"}]
+    monkeypatch.setattr(ytmatch, "find", lambda a, t, length=0: {
+        "best": cands[0], "candidates": cands, "chosen": False})
+    queued = []
+    app = make_app(root, tmp_path, queue_repair=lambda e, need, url="": queued.append(
+        (e.name, need, url)) or 1)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    inv.table.select(inv.table.rows[0]["id"])
+    inv.update_buttons()
+    assert inv.buttons["Replace Video..."].instate(["!disabled"])
+    inv.replace_video()
+    d = next(w for w in root.winfo_children() if w.winfo_class() == "Toplevel")
+    assert d.title() == "Replace Video: A - One"
+    d.destroy()
+    dlg = inventory_tab.ReplaceVideoDialog(app, inv.entry(), lambda t: None)
+    assert len(dlg.tree.get_children()) == 2
+    dlg.use()                                          # nothing picked: stays open
+    assert queued == [] and "Pick a video" in dlg.msg.cget("text")
+    dlg.tree.selection_set("1")
+    root.update()
+    dlg.use()
+    assert queued == [("A - One", ["video"], "https://www.youtube.com/watch?v=b")]
+    dlg = inventory_tab.ReplaceVideoDialog(app, inv.entry(), lambda t: None)
+    dlg.link.set("https://vimeo.com/12345")
+    dlg.use()
+    assert queued[-1] == ("A - One", ["video"], "https://vimeo.com/12345")
+    assert not inventory_tab.video_url_ok("not a link") and \
+        inventory_tab.video_url_ok("https://youtu.be/xyz")

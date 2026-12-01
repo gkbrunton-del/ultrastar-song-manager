@@ -186,6 +186,7 @@ class InventoryTab:
             ("Open Folder", self.open_folder, "1", "row"),
             ("Rename...", self.rename, "1", "write"),
             ("Backups...", self.backups, "1", "chart"),
+            ("Replace Video...", self.replace_video, "1", "write"),
             (None, None, None, None),
             ("Generate UltraStar File(s)...", self.generate_any, "n", "mp3"),
             ("Find Cover(s)", self.cover_any, "n", "write"),
@@ -543,6 +544,14 @@ class InventoryTab:
         self.status.config(text=f"{e.name} moved to the Recycle Bin")
         self.refresh_folder(e.folder)
 
+    def replace_video(self):
+        """Pick another YouTube video for the song (a found one or a pasted
+        link): Song Downloads fetches it, keeps the music and chart, and sets
+        #VIDEOGAP so the new video fits the music."""
+        e = self.entry()
+        if e and not self.busy(e):
+            ReplaceVideoDialog(self.app, e, lambda text: self.status.config(text=text))
+
     def find_cover(self):
         e = self.entry()
         if e and not self.busy(e):
@@ -867,6 +876,104 @@ def ask_artist_title(root, heading, artist="", title=""):
     win.grab_set()
     root.wait_window(win)
     return result.get("v")
+
+
+def video_url_ok(text):
+    """A link Replace Video can use: an http(s) address (YouTube or any site
+    yt-dlp knows)."""
+    t = (text or "").strip()
+    return t.startswith(("https://", "http://")) and " " not in t and len(t) > 10
+
+
+class ReplaceVideoDialog:
+    """Inventory > Replace Video...: choose the song's new video."""
+    INTRO = ("Pick a video, or paste a link. It is downloaded on the Song Downloads tab; "
+             "the song's music and UltraStar file stay as they are, #VIDEOGAP is set so "
+             "the new video fits the music, and the old video goes to the Recycle Bin.")
+
+    def __init__(self, app, entry, report=lambda text: None):
+        import tkinter as tk
+        from tkinter import ttk
+        self.app, self.entry, self.report, self.cands = app, entry, report, []
+        w = self.win = tk.Toplevel(app.root)
+        w.title(f"Replace Video: {entry.name}")
+        w.transient(app.root)
+        f = ttk.Frame(w, padding=12)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=self.INTRO, wraplength=720, justify="left").pack(fill="x")
+        cols = (("title", "Video", 340), ("channel", "Channel", 170),
+                ("length", "Length", 60), ("why", "Why", 230))
+        self.tree = ttk.Treeview(f, columns=[c[0] for c in cols], show="headings",
+                                 selectmode="browse", height=8)
+        for key, title, width in cols:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width, stretch=key in ("title", "why"))
+        self.tree.pack(fill="both", expand=True, pady=(10, 0))
+        self.tree.bind("<Double-1>", lambda e: self.use())
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.link.set(""))
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Or paste a link:").pack(side="left")
+        self.link = tk.StringVar()
+        ttk.Entry(row, textvariable=self.link).pack(side="left", fill="x", expand=True,
+                                                   padx=(8, 0))
+        self.msg = ttk.Label(f, text="Looking for videos on YouTube...", style="Status.TLabel")
+        self.msg.pack(fill="x", pady=(6, 0))
+        b = ttk.Frame(f)
+        b.pack(fill="x", pady=(10, 0))
+        ttk.Button(b, text="Use This Video", style="Accent.TButton",
+                   command=self.use).pack(side="left")
+        ttk.Button(b, text="Watch", command=self.watch).pack(side="left", padx=(8, 0))
+        ttk.Button(b, text="Cancel", command=w.destroy).pack(side="right")
+        self.search()
+
+    def search(self):
+        from .sources import ytmatch
+        e = self.entry
+
+        def done(found):
+            if not self.win.winfo_exists():
+                return
+            self.cands = found.get("candidates") or []
+            for i, c in enumerate(self.cands):
+                n = int(c.get("duration") or 0)
+                self.tree.insert("", "end", iid=str(i), values=(
+                    c.get("title", ""), c.get("channel", ""),
+                    f"{n // 60}:{n % 60:02d}" if n else "", c.get("why", "")))
+            self.msg.config(text="" if self.cands else
+                            "No videos found: paste a link instead.")
+
+        def failed(err):
+            if self.win.winfo_exists():
+                self.msg.config(text=f"YouTube search failed ({err}): paste a link instead.")
+        self.app.run_bg(lambda report: ytmatch.find(e.artist, e.title), done, failed)
+
+    def url(self):
+        if self.link.get().strip():
+            return self.link.get().strip()
+        sel = self.tree.selection()
+        return self.cands[int(sel[0])]["url"] if sel else ""
+
+    def watch(self):
+        url = self.url()
+        if video_url_ok(url):
+            from .videoplayer import show_video
+            try:
+                show_video(self.app, url, self.entry.name)
+            except Exception as e:              # noqa: BLE001 - shown to the user
+                self.msg.config(text=f"Can't play the video: {e}")
+
+    def use(self):
+        url = self.url()
+        if not video_url_ok(url):
+            self.msg.config(text="Pick a video in the list, or paste a link that starts "
+                                 "with https://")
+            return
+        added = self.app.queue_repair(self.entry, ["video"], url)
+        self.report(f"{self.entry.name}: the new video is queued on Song Downloads; press "
+                    "Start there." if added else
+                    f"{self.entry.name} is already waiting on the Song Downloads tab.")
+        self.win.destroy()
 
 
 class CoverDialog:

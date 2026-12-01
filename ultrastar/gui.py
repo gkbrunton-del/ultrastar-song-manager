@@ -760,8 +760,8 @@ def run_gui():
     app.queue_download = queue_download
     app.queued_songs = lambda: downloads.queued_songs()
 
-    def queue_repair(entry, need):
-        added = downloads.add_repair(entry, need)
+    def queue_repair(entry, need, url=""):
+        added = downloads.add_repair(entry, need, url)
         if added:
             downloads.status.config(text="Press Start to run the repairs.")
             nb.select(tabs["dl"])

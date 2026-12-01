@@ -607,6 +607,7 @@ class SearchTab:
                     f"These look like songs you already have:\n\n{names}\n\n"
                     "Add them to Downloads anyway?", parent=self.root):
                 sel = [r for r in sel if r["own"] != "maybe"]
+        replaced = self.replace_videos(have)
         ready = [r for r in sel if r["match"]]
         later = [r for r in sel if not r["match"] and r["vstate"] != "none"]
         missing = [r for r in sel if not r["match"] and r["vstate"] == "none"]
@@ -621,11 +622,41 @@ class SearchTab:
         bits = [f"Added {added} to Song Downloads"]
         if later:
             bits.append(f"{len(later)} more once their video is found")
-        if have:
-            bits.append(f"{len(have)} already in the library")
+        if replaced:
+            bits.append(f"{replaced} library song(s) get the video chosen here")
+        if len(have) > replaced:
+            bits.append(f"{len(have) - replaced} already in the library (to give one a "
+                        "new video: pick it with Choose Video..., then Add to Downloads)")
         if missing:
             bits.append(f"{len(missing)} without a video (Choose Video...)")
         self.status.config(text=", ".join(bits) + ".")
+
+    def replace_videos(self, rows):
+        """Songs already in the library: offer to swap their video for the one
+        chosen here (Song Downloads keeps the music and chart and sets
+        #VIDEOGAP).  -> how many were queued."""
+        from tkinter import messagebox
+
+        from . import library
+        lib = self.app.library()
+        rows = [r for r in rows if r["match"] and r["own_name"] and lib]
+        if not rows or not hasattr(self.app, "queue_repair"):
+            return 0
+        names = "\n".join(f"{r['own_name']}:  {r['match'].get('title', '')}" for r in rows[:10])
+        if len(rows) > 10:
+            names += f"\n... and {len(rows) - 10} more"
+        if not messagebox.askyesno(
+                "Already in the library",
+                f"These songs are already in your library:\n\n{names}\n\nReplace their "
+                "video with the one chosen here? The music and UltraStar files stay as "
+                "they are, #VIDEOGAP is set so the new video fits the music, and the old "
+                "video goes to the Recycle Bin.", parent=self.root):
+            return 0
+        n = 0
+        for r in rows:
+            e = library.read_song(os.path.join(lib, r["own_name"]))
+            n += bool(self.app.queue_repair(e, ["video"], r["match"]["url"]))
+        return n
 
     def queue(self, rows):
         """Send rows that have a video to the Downloads queue. -> how many went."""

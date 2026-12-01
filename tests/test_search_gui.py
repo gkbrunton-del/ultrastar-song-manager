@@ -247,3 +247,22 @@ def test_watch_plays_in_the_app_and_library_songs_go_to_the_generator(ms, monkey
     assert str(t.genq_btn.cget("state")) == "normal"
     t.add_to_generator()
     assert gen == ["Oasis - Wonderwall"]
+
+
+def test_add_to_downloads_offers_a_new_video_for_a_song_you_have(ms, monkeypatch):
+    from tkinter import messagebox
+    t = ms.tab
+    repairs = []
+    t.app.queue_repair = lambda e, need, url="": repairs.append((e.name, need, url)) or 1
+    t.search()
+    have = next(r for r in t.rows if r["own"] == "have")
+    t.tree.selection_set(str(have["key"]))
+    t.selection_changed()
+    assert pump(ms.root, lambda: have["match"])
+    asked = []
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: asked.append(a) or True)
+    t.add_to_downloads()
+    assert asked and "Replace their video" in asked[0][1]
+    assert repairs == [("Oasis - Wonderwall", ["video"], have["match"]["url"])]
+    assert ms.queued == []                              # not downloaded as a new song
+    assert "get the video chosen here" in t.status.cget("text")
