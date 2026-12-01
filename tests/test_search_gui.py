@@ -266,3 +266,32 @@ def test_add_to_downloads_offers_a_new_video_for_a_song_you_have(ms, monkeypatch
     assert repairs == [("Oasis - Wonderwall", ["video"], have["match"]["url"])]
     assert ms.queued == []                              # not downloaded as a new song
     assert "get the video chosen here" in t.status.cget("text")
+
+
+def test_listenbrainz_asks_for_a_token_checks_it_and_then_searches(ms, monkeypatch):
+    from tkinter import simpledialog
+
+    from ultrastar import credentials
+    t = ms.tab
+    t.source.set(next(s[0] for s in search_tab.SOURCES if s[1] == "lb_artist"))
+    t.source_changed()
+    assert t.key_btn.cget("text") == "ListenBrainz token..."
+    t.artist.set("Oasis")
+    fetched, checked = [], []
+    monkeypatch.setattr(search_tab, "fetch_rows",
+                        lambda source, value, limit, key="", progress=None:
+                        fetched.append((source, key)) or list(ROWS))
+    monkeypatch.setattr(search_tab.charts, "lb_check_token",
+                        lambda tok: checked.append(tok) or "gordon")
+    monkeypatch.setattr(simpledialog, "askstring", lambda *a, **k: None)
+    t.search()                                          # no token, dialog cancelled
+    assert fetched == [] and "ListenBrainz user token" in t.status.cget("text")
+    monkeypatch.setattr(simpledialog, "askstring", lambda *a, **k: " TOK ")
+    t.search()                                          # token given: checked, kept, used
+    assert checked == ["TOK"] and fetched == [("lb_artist", "TOK")]
+    assert credentials.load_login("listenbrainz") == ("gordon", "TOK")
+    t.search()                                          # next time: no question
+    assert fetched[-1] == ("lb_artist", "TOK") and len(checked) == 1
+    t.source.set(next(s[0] for s in search_tab.SOURCES if s[1] == "lf_tag"))
+    t.source_changed()
+    assert t.key_btn.cget("text") == "Last.fm key..."

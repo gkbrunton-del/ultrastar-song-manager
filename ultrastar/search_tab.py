@@ -42,12 +42,19 @@ SOURCES = (
     ("Billboard year-end Hot 100 (one year)", "bb_year", False),
     ("Billboard biggest hits of a decade", "bb_decade", False),
     ("UK number ones of a decade", "uk_ones", False),
-    ("Genre or tag (Last.fm)", "lf_tag", True),
-    ("Most played right now (Last.fm)", "lf_chart", True),
-    ("An artist's top songs (ListenBrainz)", "lb_artist", False),
+    ("Genre or tag (Last.fm)", "lf_tag", "lastfm"),
+    ("Most played right now (Last.fm)", "lf_chart", "lastfm"),
+    ("An artist's top songs (ListenBrainz)", "lb_artist", "listenbrainz"),
     ("Karaoke favourites (KaraFun)", "kf", False),
     ("Charts on USDB (your login)", "usdb", False),    # listed once a login signed in
 )
+LB_HELP = ("ListenBrainz lists need your own ListenBrainz user token (free; ListenBrainz "
+           "asks for one since bots flooded the site):\n\n"
+           "1. Open https://listenbrainz.org/settings/ and sign in\n"
+           "   (with a free MusicBrainz account).\n"
+           "2. Copy the 'User token' shown there and paste it here.\n\n"
+           "It is kept in your Windows Credential Manager (entry "
+           "UltraStarSongManager:listenbrainz). Leave it blank to forget it.")
 USDB_HELP = ("Your USDB (usdb.animux.de) login, the free account you download charts "
              "with.\nThe password is kept in your Windows Credential Manager (entry "
              "UltraStarSongManager:usdb).\nLeave the username blank to forget the login.")
@@ -77,7 +84,7 @@ def fetch_rows(source, value, limit, key="", progress=lambda t: None):
     elif source == "lf_chart":
         rows = charts.lastfm_chart(key, limit=limit)
     elif source == "lb_artist":
-        rows = charts.listenbrainz_artist(value, limit=limit)
+        rows = charts.listenbrainz_artist(value, limit=limit, token=key)
     elif source == "kf":
         rows = charts.karafun(value)
     elif source == "usdb":
@@ -270,6 +277,9 @@ class SearchTab:
             self.decade.set("1960s")
         if key == "lf_tag" and settings.get("lastfm_key"):
             self.load_tags()
+        lb = key == "lb_artist"
+        self.key_btn.config(text="ListenBrainz token..." if lb else "Last.fm key...",
+                            command=self.ask_lb_token if lb else self.ask_key)
 
     def param_value(self):
         key = self.source_key()
@@ -299,6 +309,45 @@ class SearchTab:
         self._tags_loaded = False
         self.status.config(text="Last.fm key saved." if k.strip() else "Last.fm key removed.")
         return bool(k.strip())
+
+    def ask_lb_token(self, then_search=False):
+        """The user's ListenBrainz token: checked with ListenBrainz, then kept
+        in Windows Credential Manager (credentials.py).  -> False if cancelled."""
+        from tkinter import simpledialog
+
+        from .credentials import load_login, save_login
+        old = load_login("listenbrainz")
+        tok = simpledialog.askstring("ListenBrainz user token", LB_HELP, parent=self.root,
+                                     initialvalue=old[1] if old else "", show="*")
+        if tok is None:
+            return False
+        tok = tok.strip()
+        if not tok:
+            save_login("listenbrainz", "", "")
+            self.status.config(text="ListenBrainz token removed.")
+            return False
+        self.status.config(text="Checking the token with ListenBrainz...")
+
+        def done(user):
+            try:
+                save_login("listenbrainz", user or "token", tok, validated=True)
+            except OSError as e:
+                self.status.config(text=f"Couldn't keep the token: {e}")
+                return
+            self.status.config(text=f"ListenBrainz token saved ({user}).")
+            if then_search:
+                self.search()
+
+        def failed(err):
+            self.status.config(text=f"ListenBrainz token not saved: {charts.friendly(err)}")
+        self.app.run_bg(lambda report: charts.lb_check_token(tok), done, failed)
+        return True
+
+    @staticmethod
+    def lb_token():
+        from .credentials import load_login
+        got = load_login("listenbrainz")
+        return got[1] if got else ""
 
     @staticmethod
     def source_labels():
@@ -479,8 +528,12 @@ class SearchTab:
         source = self.source_key()
         needs_key = next(s[2] for s in SOURCES if s[1] == source)
         key = settings.get("lastfm_key") or ""
-        if needs_key and not key and not self.ask_key():
+        if needs_key == "lastfm" and not key and not self.ask_key():
             self.status.config(text="That list needs a Last.fm key.")
+            return
+        if needs_key == "listenbrainz" and not self.lb_token():
+            if not self.ask_lb_token(then_search=True):
+                self.status.config(text="That list needs your ListenBrainz user token.")
             return
         if source == "usdb":
             from .credentials import has_valid_login
@@ -491,7 +544,7 @@ class SearchTab:
             if not self.param_value():
                 self.status.config(text="Type an artist or a title to look for on USDB.")
                 return
-        key = settings.get("lastfm_key") or ""
+        key = self.lb_token() if needs_key == "listenbrainz" else settings.get("lastfm_key") or ""
         value, limit = self.param_value(), int(self.count.get() or 100)
         self.searching = True
         self.generation += 1

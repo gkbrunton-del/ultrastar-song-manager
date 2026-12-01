@@ -35,6 +35,8 @@ FOREVER = None
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 LASTFM_API = "https://ws.audioscrobbler.com/2.0/"
 LISTENBRAINZ = "https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/"
+LISTENBRAINZ_VALIDATE = "https://api.listenbrainz.org/1/validate-token"
+LB_TRIES = 3              # ListenBrainz: 30 requests per few seconds, then 429
 KARAFUN = "https://www.karafun.com"
 FIRST_BILLBOARD = 1959            # first Billboard Year-End Hot 100
 DECADES = [f"{d}s" for d in range(1950, 2030, 10)]
@@ -501,18 +503,62 @@ def parse_listenbrainz(data, limit=100):
     return out
 
 
-def listenbrainz_artist(name, limit=100):
+class TokenNeeded(SourceError):
+    """ListenBrainz refused: no user token, or one it doesn't accept."""
+
+
+def lb_fetch(url, token, tries=LB_TRIES, sleep=time.sleep):
+    """GET a ListenBrainz API URL with the user's token ("Authorization:
+    Token ..."; since 2025 the popularity endpoints need one).  Waits for the
+    rate limit (429, X-RateLimit-Reset-In) and retries."""
+    import urllib.request
+
+    from .cover import USER_AGENT
+    if not token:
+        raise TokenNeeded("ListenBrainz lists need your own ListenBrainz user token "
+                          "(ListenBrainz token...)")
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
+                                               "Authorization": f"Token {token}"})
+    for n in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:   # noqa: S310 - https only
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise TokenNeeded("ListenBrainz didn't accept the saved user token: copy "
+                                  "it again from listenbrainz.org/settings "
+                                  "(ListenBrainz token...)") from None
+            if e.code not in (429, 502, 503) or n == tries - 1:
+                raise
+            try:
+                wait = float(e.headers.get("X-RateLimit-Reset-In") or 0)
+            except (TypeError, ValueError, AttributeError):
+                wait = 0
+            sleep(min(10.0, max(1.0, wait or 2 ** n)))
+
+
+def lb_check_token(token):
+    """-> the ListenBrainz user name the token belongs to; TokenNeeded if not valid."""
+    data = _json(lb_fetch(LISTENBRAINZ_VALIDATE, token))
+    if not data.get("valid"):
+        raise TokenNeeded("ListenBrainz says that token isn't valid")
+    return data.get("user_name") or ""
+
+
+def listenbrainz_artist(name, limit=100, token=""):
     name = (name or "").strip()
     if not name:
         raise SourceError("type an artist first")
 
     def make():
+        if not token:             # say so before asking MusicBrainz anything
+            lb_fetch(LISTENBRAINZ, token)
         q = urllib.parse.urlencode({"query": f'artist:"{name}"', "fmt": "json", "limit": 5})
         hit = parse_mb_artists(fetch_musicbrainz(
             "https://musicbrainz.org/ws/2/artist?" + q), name)
         if not hit:
             raise SourceError(f"MusicBrainz doesn't know an artist called '{name}'")
-        return parse_listenbrainz(fetch(LISTENBRAINZ + hit[0]), limit)
+        return parse_listenbrainz(lb_fetch(LISTENBRAINZ + hit[0], token), limit)
     return _cached(f"lb:{_key(name)}:{limit}", 7 * DAY, make)
 
 

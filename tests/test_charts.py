@@ -138,12 +138,12 @@ def test_listenbrainz_artist_top_songs_skip_live_and_remaster_repeats(monkeypatc
           {"artist_name": "Oasis", "recording_name": "Live Forever", "length": 276000}]
     monkeypatch.setattr(charts, "fetch_musicbrainz", lambda url: json.dumps(mb).encode())
     seen = []
-    monkeypatch.setattr(charts, "fetch",
-                        lambda url, **k: seen.append(url) or json.dumps(lb).encode())
-    rows = charts.listenbrainz_artist("oasis")
+    monkeypatch.setattr(charts, "lb_fetch",
+                        lambda url, token: seen.append((url, token)) or json.dumps(lb).encode())
+    rows = charts.listenbrainz_artist("oasis", token="TOK")
     assert [(r["title"], r["length"]) for r in rows] == [("Wonderwall", 258),
                                                        ("Live Forever", 276)]
-    assert seen[0].endswith("/mbid-oasis")
+    assert seen[0][0].endswith("/mbid-oasis") and seen[0][1] == "TOK"
 
 
 def test_listenbrainz_unknown_artist(monkeypatch):
@@ -151,7 +151,43 @@ def test_listenbrainz_unknown_artist(monkeypatch):
                         lambda url: json.dumps({"artists": [{"id": "x", "name": "Other",
                                                              "score": 40}]}).encode())
     with pytest.raises(charts.SourceError, match="doesn't know"):
-        charts.listenbrainz_artist("Nobody Here")
+        charts.listenbrainz_artist("Nobody Here", token="TOK")
+
+
+def test_listenbrainz_needs_a_token_and_says_so(monkeypatch):
+    monkeypatch.setattr(charts, "fetch_musicbrainz",
+                        lambda url: pytest.fail("no MusicBrainz lookup without a token"))
+    with pytest.raises(charts.TokenNeeded, match="user token"):
+        charts.listenbrainz_artist("Oasis")
+
+
+def _http_error(code, reset=""):
+    import email.message
+    import urllib.error
+    h = email.message.Message()
+    if reset:
+        h["X-RateLimit-Reset-In"] = reset
+    return urllib.error.HTTPError("https://api.listenbrainz.org/x", code, "no", h, None)
+
+
+def test_listenbrainz_token_header_rate_limit_and_refusal(monkeypatch):
+    import io
+    import urllib.request
+    sent, waits, answers = [], [], [_http_error(429, "3"), b'[{"x": 1}]']
+
+    def urlopen(req, timeout):
+        sent.append(req.get_header("Authorization"))
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return io.BytesIO(a)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    got = charts.lb_fetch("https://api.listenbrainz.org/x", "TOK", sleep=waits.append)
+    assert got == b'[{"x": 1}]'
+    assert sent == ["Token TOK", "Token TOK"] and waits == [3.0]     # waited as told
+    answers[:] = [_http_error(401)]
+    with pytest.raises(charts.TokenNeeded, match="didn't accept"):
+        charts.lb_fetch("https://api.listenbrainz.org/x", "OLD", sleep=waits.append)
 
 
 KARAFUN_HTML = """
