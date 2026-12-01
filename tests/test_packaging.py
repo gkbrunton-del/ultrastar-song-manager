@@ -91,3 +91,15 @@ def test_setup_downloads_hidden_with_a_progress_bar():
     # uv must not put python3.11.exe on the PATH or in the registry
     assert '$env:UV_PYTHON_INSTALL_BIN = "0"' in ps and '$env:UV_PYTHON_INSTALL_REGISTRY = "0"' in ps
     assert "$null = $p.Handle" in ps                             # keeps uv's exit code
+
+
+def test_user_guide_ships_with_the_zip_setup_and_app():
+    guide = read("USER_GUIDE.html")
+    for part in ("Installing", "song library", "Replace Video", "ListenBrainz token",
+                 "USDB login", "Install.bat", "When something goes wrong"):
+        assert part in guide, part
+    iss = read("installer", "UltraStarSongManager.iss")
+    assert r'Source: "{#SrcDir}\USER_GUIDE.html"' in iss and "User Guide" in iss
+    assert "USER_GUIDE" not in read(".gitattributes")          # in the zip too
+    from ultrastar import gui
+    assert gui.user_guide().endswith("USER_GUIDE.html")

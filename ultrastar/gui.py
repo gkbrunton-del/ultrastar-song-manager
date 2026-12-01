@@ -617,6 +617,19 @@ def build_editor(parent, root, app):
                            activity=activity)
 
 
+def user_guide():
+    """The short user guide shipped beside the app (USER_GUIDE.html)."""
+    from .core import ROOT
+    return os.path.join(ROOT, "USER_GUIDE.html")
+
+
+def open_user_guide():
+    """Show the user guide in the web browser."""
+    import pathlib
+    import webbrowser
+    webbrowser.open(pathlib.Path(user_guide()).resolve().as_uri())
+
+
 def ask_library(root, current=""):
     from tkinter import filedialog
     return filedialog.askdirectory(
@@ -818,6 +831,9 @@ def run_gui():
 
     theme_btn = ttk.Button(head, text=theme_label(), command=toggle_theme)
     theme_btn.pack(side="right")
+    if os.path.isfile(user_guide()):
+        ttk.Button(head, text="User Guide", command=open_user_guide).pack(side="right",
+                                                                        padx=(0, 8))
 
     closed = []
 

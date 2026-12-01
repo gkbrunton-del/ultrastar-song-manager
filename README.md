@@ -60,6 +60,9 @@ you have one.
 
 ## First steps
 
+[USER_GUIDE.html](USER_GUIDE.html) is a short guide for everyday use, for people new to the app; it comes with
+the zip and Setup (Start menu: *UltraStar Song Manager - User Guide*, or **User Guide** in the app).
+
 1. **Song library**: the folder with one sub-folder per song (`Artist - Title`), as
    UltraStar Deluxe uses. Change it with **Change...** at the top.
 2. **Generate a chart**: on the UltraStar Generator tab, pick an MP3 (artist and title

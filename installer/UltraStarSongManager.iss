@@ -57,6 +57,7 @@ Source: "{#SrcDir}\run.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\Install.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SrcDir}\USER_GUIDE.html"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
@@ -66,11 +67,13 @@ Type: filesandordirs; Name: "{app}\ultrastar"
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\run.bat"; WorkingDir: "{app}"; IconFilename: "{app}\.venv\Scripts\pythonw.exe"; Flags: runminimized
 Name: "{autoprograms}\{#AppName} - repair or update libraries"; Filename: "{app}\Install.bat"; WorkingDir: "{app}"
+Name: "{autoprograms}\{#AppName} - User Guide"; Filename: "{app}\USER_GUIDE.html"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\run.bat"; WorkingDir: "{app}"; IconFilename: "{app}\.venv\Scripts\pythonw.exe"; Flags: runminimized; Tasks: desktopicon
 
 [Run]
 ; Python and the libraries are downloaded in CurStepChanged below (hidden, with a progress bar)
 Filename: "{app}\run.bat"; WorkingDir: "{app}"; Description: "Start {#AppName} now"; Flags: postinstall nowait skipifsilent shellexec runminimized; Check: ComponentsOk
+Filename: "{app}\USER_GUIDE.html"; Description: "Open the User Guide"; Flags: postinstall nowait skipifsilent shellexec unchecked
 
 [UninstallRun]
 ; on PCs where uv's Python couldn't be used, install.ps1 put python.org's Python in .tools
