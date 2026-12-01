@@ -6,7 +6,8 @@
 .DESCRIPTION
   1. Gets uv (a fast Python installer, one small exe) into .tools\, unless uv
      is already on the PATH.
-  2. Uses uv to download Python 3.11 into .tools\python and make .venv.
+  2. Uses uv to download Python 3.11 into .tools\python (else uses a Python 3.11
+     on the PC, else python.org's installer) and makes .venv with it.
   3. Installs PyTorch: the CUDA 12.6 build when the PC has an NVIDIA graphics
      card with a recent enough driver (much faster), else the CPU build.
   4. Installs the rest at the tested versions (installer\requirements-lock.txt).
@@ -124,35 +125,46 @@ function Test-Tk([string] $Python) {
     return $ok
 }
 
-function New-Venv {
-    # 1st choice: uv's own Python download.  On some PCs Windows refuses the folder
-    # link uv makes beside it ("untrusted mount point", os error 448); then use the
-    # Python uv had already unpacked, else a Python 3.11 that is on the PC, else
-    # python.org's installer.
+function Test-Venv {
+    # can uv use .venv?  (it can't when the venv points at a folder link Windows
+    # refuses to follow: "untrusted mount point", os error 448)
+    if (-not (Test-Path $Py)) { return $false }
     $ErrorActionPreference = "Continue"
-    & $script:Uv venv --python 3.11 --python-preference only-managed $Venv
-    $ok = ($LASTEXITCODE -eq 0) -and (Test-Path $Py)
+    & $script:Uv pip list --python $Py *> $null
+    $ok = $LASTEXITCODE -eq 0
     $ErrorActionPreference = "Stop"
-    if ($ok) { return }
-    Note "uv's usual Python set-up failed here; trying another way..."
+    return $ok
+}
+
+function New-Venv {
+    # The base Python, in order: uv's download (its real cpython-3.11.N folder, not
+    # the cpython-3.11 folder link uv adds, which some PCs refuse to follow), a
+    # Python 3.11 already on the PC, python.org's installer.  Each must have tkinter.
+    # The venv is made by that Python itself (python -m venv --copies), so it points
+    # at a real folder.
+    $ErrorActionPreference = "Continue"
+    & $script:Uv python install 3.11
+    if ($LASTEXITCODE -ne 0) { Note "(uv's Python set-up reported a problem; looking for its files anyway)" }
+    $ErrorActionPreference = "Stop"
     $cands = @()
     $managed = Join-Path $Tools "python"
     if (Test-Path $managed) {
-        # the real install folders (cpython-3.11.N-...), not the 3.11 link uv couldn't make
         $cands += Get-ChildItem $managed -Directory -Filter "cpython-3.11.*-windows-x86_64-none" |
-            Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName "python.exe" } |
-            Where-Object { Test-Path $_ }
+            Sort-Object { [version](($_.Name -split "-")[1]) } -Descending |
+            ForEach-Object { Join-Path $_.FullName "python.exe" } | Where-Object { Test-Path $_ }
     }
     $ErrorActionPreference = "Continue"
     $sys = & $script:Uv python find 3.11 --python-preference only-system 2>$null
+    $found = $LASTEXITCODE -eq 0
     $ErrorActionPreference = "Stop"
-    if ($LASTEXITCODE -eq 0 -and $sys) { $cands += $sys.Trim() }
+    if ($found -and $sys) { $cands += $sys.Trim() }
     $base = $cands | Where-Object { Test-Tk $_ } | Select-Object -First 1
     if (-not $base) { $base = Get-PythonOrg }
     Note "using $base"
     if (Test-Path $Venv) { Remove-Item -Recurse -Force $Venv }
-    Invoke-Uv @("venv", "--python", $base, $Venv)
-    if (-not (Test-Path $Py)) { Fail "could not make the .venv folder." }
+    & $base -m venv --copies $Venv
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $Py)) { Fail "could not make the .venv folder." }
+    if (-not (Test-Venv)) { Fail "the new .venv can't be used (see the messages above)." }
 }
 
 function New-Shortcut($Path, $Target, $Arguments, $Icon) {
@@ -183,10 +195,10 @@ try {
     Note "using $script:Uv"
 
     Say "[2/5] Python 3.11 and the app's private environment (.venv)..."
-    if (-not (Test-Path $Py)) {
-        New-Venv
-    } else {
+    if (Test-Venv) {
         Note "already there"
+    } else {
+        New-Venv
     }
 
     Say "[3/5] PyTorch (used by Demucs vocal isolation and forced alignment)..."
