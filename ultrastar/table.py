@@ -373,7 +373,8 @@ class Table:
                                   text=self._elide(str(v or ""), x1 - x0 - 16, self.font))
         if not self.rows:
             c.create_text(W / 2, self.HEAD_H + 40, text=getattr(self, "empty_text", ""),
-                          fill=p["muted"], font=self.font)
+                          fill=p["muted"], font=self.font, anchor="n", justify="center",
+                          width=max(200, W - 80))
         n = len(self.rows)
         if n:
             self.sb.set(self.top / n, min(1.0, (self.top + vis - 1) / n))

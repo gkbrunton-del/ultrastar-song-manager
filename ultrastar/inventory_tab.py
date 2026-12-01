@@ -61,6 +61,33 @@ HEAD_TIPS = {"conf": "How far to trust a generated chart, 0-100: about the agree
                      "Hover a number for the reasons."}
 
 
+def scan_progress(report, clock=None):
+    """progress(done, total) for library.scan -> report(text): the count, a
+    rough time left, and on a slow first read why it takes a while."""
+    import time
+    clock = clock or time.monotonic
+    start = {}
+
+    def progress(i, n):
+        now = clock()
+        if not start:
+            start.update(t=now, i=i)
+        text = f"{LOADING}  {i} of {n} song folders read"
+        left, took = n - i, now - start["t"]
+        done = i - start["i"]
+        if left and done >= 20 and took >= 3:
+            secs = left * took / done
+            text += (f", about {max(1, round(secs / 60))} min left" if secs >= 90
+                     else f", about {max(5, round(secs / 5) * 5)} s left")
+            if took / done > 0.05:       # slower than ~20 folders a second
+                text += ("\nThe first time, every chart and audio file is opened "
+                         "(slow on a USB or network drive, or while the virus "
+                         "scanner checks each file); later starts only re-read "
+                         "songs that changed.")
+        report(text)
+    return progress
+
+
 def to_row(e):
     return {"id": e.folder, "artist": e.artist, "title": e.title, "year": e.year,
             "genre": e.genre, "cover": bool(e.cover), "video": bool(e.video),
@@ -239,8 +266,7 @@ class InventoryTab:
             self.status.config(text=f"Scan failed: {err}")
 
         def work(report):
-            return library.scan(root_dir, lambda i, n: report(
-                f"{LOADING}  {i} of {n} song folders read"))
+            return library.scan(root_dir, scan_progress(report))
         self.app.run_bg(work, done, failed, progress=progress)
 
     def health_check(self):

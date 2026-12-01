@@ -201,17 +201,105 @@ def _is_dir(d):
         return False
 
 
-def scan(root, progress=None):
-    """-> [SongEntry] for every song folder directly under root.
-    progress(done, total) is called now and then (big libraries are slow)."""
+SCAN_THREADS = 8      # folders read at once: a slow drive (USB, network, a virus
+                      # scanner checking each file) then costs far less waiting
+
+
+def scan(root, progress=None, current=None):
+    """-> [SongEntry] for every song folder directly under root, in name order.
+    progress(done, total) is called about 5 times a second while reading (big
+    libraries on slow drives take a while); current(), if given, is replaced by
+    a function giving the folders being read right now (to show a slow one).
+    Folders read before (this run or an earlier one, see load_scan_cache)
+    whose files haven't changed aren't read again."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
     issues = known_issues()
+    load_scan_cache()
     folders = song_folders(root)
-    out = []
-    for i, f in enumerate(folders):
-        if progress and i % 50 == 0:
-            progress(i, len(folders))
-        out.append(read_song(f, issues, cached=True))
+    n = len(folders)
+    if progress:
+        progress(0, n)
+    busy, done = set(), [0]
+    lock = threading.Lock()
+
+    def one(f):
+        with lock:
+            busy.add(f)
+        try:
+            return read_song(f, issues, cached=True)
+        finally:
+            with lock:
+                busy.discard(f)
+                done[0] += 1
+    if current is not None:
+        current(lambda: sorted(busy))
+    with ThreadPoolExecutor(SCAN_THREADS) as ex:
+        futs = [ex.submit(one, f) for f in folders]
+        last = 0.0
+        while progress and not all(f.done() for f in futs):
+            time.sleep(0.05)
+            if time.monotonic() - last >= 0.2:
+                last = time.monotonic()
+                progress(done[0], n)
+        out = [f.result() for f in futs]
+    if progress:
+        progress(n, n)
+    save_scan_cache()
     return out
+
+
+# ------------------------------------------------- scan cache on disk ---
+# What scan() read, kept between runs, so the app's next start only lists each
+# folder instead of opening every chart and mp3 again.
+SCAN_CACHE_VERSION = 1
+_disk = {"loaded": False}
+
+
+def _scan_cache_path():
+    from .sources import webcache
+    return os.path.join(webcache.folder(), "library_scan.json")
+
+
+def load_scan_cache():
+    """Fill the in-memory scan cache from disk (once per run)."""
+    import json
+    if _disk["loaded"]:
+        return
+    _disk["loaded"] = True
+    try:
+        with open(_scan_cache_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("version") != SCAN_CACHE_VERSION:
+            return
+        fields = {f.name for f in __import__("dataclasses").fields(SongEntry)}
+        for key, (folder, sig, entry, meta) in data["songs"].items():
+            if key in _cache or not isinstance(entry, dict) or set(entry) - fields:
+                continue
+            _cache[key] = ((folder, tuple(tuple(x) for x in sig)), SongEntry(**entry), meta)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+
+
+def save_scan_cache():
+    import dataclasses
+    import json
+    path = _scan_cache_path()
+    songs = {}
+    for key, (sig, entry, meta) in list(_cache.items()):
+        if sig is None:
+            continue
+        folder, files = sig
+        songs[key] = [folder, [list(x) for x in files], dataclasses.asdict(entry), meta]
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".part"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": SCAN_CACHE_VERSION, "songs": songs}, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 # -------------------------------------------------------- known issues ---

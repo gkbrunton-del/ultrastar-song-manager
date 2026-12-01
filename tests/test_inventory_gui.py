@@ -425,3 +425,20 @@ def test_confidence_column_and_backups_dialog(tmp_path, root, monkeypatch):
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
     bd.restore_btn.invoke()
     assert ": 0 1 1 x" in open(chart, encoding="utf-8").read()
+
+
+def test_scan_progress_says_how_long_and_why_when_slow():
+    texts, now = [], [0.0]
+    p = inventory_tab.scan_progress(texts.append, clock=lambda: now[0])
+    p(0, 2230)
+    assert texts[-1].endswith("0 of 2230 song folders read")
+    now[0] = 30.0
+    p(50, 2230)                              # 0.6 s a folder: a slow first read
+    assert "50 of 2230" in texts[-1] and "min left" in texts[-1]
+    assert "first time" in texts[-1]
+    q = inventory_tab.scan_progress(texts.append, clock=lambda: now[0])
+    now[0] = 0.0
+    q(0, 2230)
+    now[0] = 4.0
+    q(1000, 2230)                            # quick: just the count and time left
+    assert "s left" in texts[-1] and "first time" not in texts[-1]

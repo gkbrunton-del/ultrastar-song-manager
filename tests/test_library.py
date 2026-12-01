@@ -180,3 +180,35 @@ def test_rescan_sees_a_new_confidence_snapshot(tmp_path):
         json.dump({"info": {"confidence": {"score": 75, "level": "medium", "reasons": []}}}, f)
     os.utime(meta_p, ns=(os.stat(meta_p).st_atime_ns, os.stat(meta_p).st_mtime_ns + 10**9))
     assert library.scan(str(tmp_path))[0].confidence == 75
+
+
+def test_scan_cache_is_kept_on_disk_for_the_next_start(tmp_path, monkeypatch):
+    for i in range(30):
+        make_song(tmp_path, f"Artist {i:02d} - Song")
+    seen = []
+    first = library.scan(str(tmp_path), lambda i, n: seen.append((i, n)))
+    assert [e.name for e in first] == sorted(e.name for e in first)        # name order
+    assert seen[0] == (0, 30) and seen[-1] == (30, 30)
+    assert os.path.isfile(library._scan_cache_path())
+    # a new run: empty memory, the file on disk is used and nothing is opened again
+    monkeypatch.setattr(library, "_cache", {})
+    monkeypatch.setitem(library._disk, "loaded", False)
+    reads = []
+    real = library._read_song
+    monkeypatch.setattr(library, "_read_song",
+                        lambda folder, *a, **k: reads.append(folder) or real(folder, *a, **k))
+    assert library.scan(str(tmp_path)) == first and reads == []
+    (tmp_path / "Artist 05 - Song" / "Artist 05 - Song.jpg").unlink()    # changed: read again
+    again = library.scan(str(tmp_path))
+    assert [os.path.basename(r) for r in reads] == ["Artist 05 - Song"]
+    assert not again[5].cover
+
+
+def test_damaged_scan_cache_file_is_ignored(tmp_path, monkeypatch):
+    make_song(tmp_path, "Oasis - Wonderwall")
+    os.makedirs(os.path.dirname(library._scan_cache_path()), exist_ok=True)
+    with open(library._scan_cache_path(), "w", encoding="utf-8") as f:
+        f.write('{"version": 1, "songs": {"x": [1, 2]}')
+    monkeypatch.setattr(library, "_cache", {})
+    monkeypatch.setitem(library._disk, "loaded", False)
+    assert library.scan(str(tmp_path))[0].title == "Wonderwall"
