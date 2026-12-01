@@ -7,6 +7,9 @@
 ;
 ; Build by hand:  iscc /DAppVersion=1.2.3 /DSrcDir=<exported source> installer\UltraStarSongManager.iss
 
+#if VER < EncodeVer(6, 3, 0)
+  #error Inno Setup 6.3 or newer is needed (ExecAndLogOutput)
+#endif
 #define AppName "UltraStar Song Manager"
 #ifndef AppVersion
   #define AppVersion "0.0.0-dev"
@@ -66,9 +69,8 @@ Name: "{autoprograms}\{#AppName} - repair or update libraries"; Filename: "{app}
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\run.bat"; WorkingDir: "{app}"; IconFilename: "{app}\.venv\Scripts\pythonw.exe"; Flags: runminimized; Tasks: desktopicon
 
 [Run]
-; the console window shows the download progress; it can take 10-30 minutes
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\install.ps1"" -NoShortcuts -FromSetup -Torch {code:TorchChoice}"; WorkingDir: "{app}"; StatusMsg: "Downloading Python and the AI libraries (up to 3 GB). This can take a while; progress shows in the console window..."; Flags: waituntilterminated
-Filename: "{app}\run.bat"; WorkingDir: "{app}"; Description: "Start {#AppName} now"; Flags: postinstall nowait skipifsilent shellexec runminimized
+; Python and the libraries are downloaded in CurStepChanged below (hidden, with a progress bar)
+Filename: "{app}\run.bat"; WorkingDir: "{app}"; Description: "Start {#AppName} now"; Flags: postinstall nowait skipifsilent shellexec runminimized; Check: ComponentsOk
 
 [UninstallRun]
 ; on PCs where uv's Python couldn't be used, install.ps1 put python.org's Python in .tools
@@ -80,12 +82,103 @@ Type: filesandordirs; Name: "{app}\.venv"
 Type: filesandordirs; Name: "{app}\.tools"
 Type: filesandordirs; Name: "{app}\ultrastar"
 Type: filesandordirs; Name: "{app}\__pycache__"
+Type: files; Name: "{app}\install.log"
 
 [Code]
+// After the files are copied, installer\install.ps1 runs hidden and downloads
+// Python and the libraries; its "@@ <percent> <text>" lines drive a progress
+// page, every line goes to {app}\install.log, and a failure is shown in a box.
+var
+  ProgressPage: TOutputProgressWizardPage;
+  LogFile, FailText, StepText: String;
+  LastLines: TStringList;
+  InstallOk: Boolean;
+
 function TorchChoice(Param: String): String;
 begin
   if WizardIsTaskSelected('cpuonly') then
     Result := 'cpu'
   else
     Result := 'auto';
+end;
+
+function ComponentsOk: Boolean;
+begin
+  Result := InstallOk;
+end;
+
+procedure InitializeWizard;
+begin
+  ProgressPage := CreateOutputProgressPage('Downloading the AI components',
+    'Python, PyTorch, Whisper and the other libraries go into the app''s folder. ' +
+    'This takes 5 to 30 minutes, depending on your connection.');
+  LastLines := TStringList.Create;
+end;
+
+procedure InstallLog(const S: String; const Error, FirstLine: Boolean);
+var
+  Rest: String;
+  Sp, Pct: Integer;
+begin
+  SaveStringToFile(LogFile, S + #13#10, True);
+  if Copy(S, 1, 7) = '@@FAIL ' then
+    FailText := Copy(S, 8, Length(S))
+  else if Copy(S, 1, 3) = '@@ ' then
+  begin
+    Rest := Copy(S, 4, Length(S));
+    Sp := Pos(' ', Rest);
+    if Sp > 0 then
+    begin
+      Pct := StrToIntDef(Copy(Rest, 1, Sp - 1), -1);
+      if Pct >= 0 then
+        ProgressPage.SetProgress(Pct, 100);
+      StepText := Copy(Rest, Sp + 1, Length(Rest));
+      ProgressPage.SetText(StepText, '');
+    end;
+  end
+  else if Trim(S) <> '' then
+  begin
+    ProgressPage.SetText(StepText, Trim(S));
+    LastLines.Add(Trim(S));
+    if LastLines.Count > 8 then
+      LastLines.Delete(0);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+  Params, Msg: String;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  LogFile := ExpandConstant('{app}\install.log');
+  SaveStringToFile(LogFile, '', False);
+  FailText := '';
+  StepText := 'Starting...';
+  Params := '-NoProfile -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{app}\installer\install.ps1') + '" -NoShortcuts -Gui -Torch ' +
+    TorchChoice('');
+  ProgressPage.SetText(StepText, '');
+  ProgressPage.SetProgress(0, 100);
+  ProgressPage.Show;
+  try
+    if not ExecAndLogOutput('powershell.exe', Params, ExpandConstant('{app}'), SW_HIDE,
+                            ewWaitUntilTerminated, ResultCode, @InstallLog) then
+      ResultCode := -1;
+  finally
+    ProgressPage.Hide;
+  end;
+  InstallOk := ResultCode = 0;
+  if not InstallOk then
+  begin
+    if FailText = '' then
+      FailText := LastLines.Text;
+    Msg := 'The app was copied, but downloading its components did not finish:' + #13#10#13#10 +
+      FailText + #13#10#13#10 +
+      'Check the internet connection, then run "{#AppName} - repair or update libraries" ' +
+      'from the Start menu (or Install.bat in ' + ExpandConstant('{app}') + ').' + #13#10 +
+      'The full log is ' + LogFile + '.';
+    SuppressibleMsgBox(Msg, mbError, MB_OK, IDOK);
+  end;
 end;

@@ -27,7 +27,9 @@
 param(
     [ValidateSet("auto", "gpu", "cpu")] [string] $Torch = "auto",
     [switch] $NoShortcuts,
-    [switch] $FromSetup      # run by the Setup program: wait for a key on errors
+    [switch] $FromSetup,     # run by Install.bat-style console Setup: wait for a key on errors
+    [switch] $Gui            # run hidden by the Setup program: "@@ <percent> <text>" lines
+                             # drive its progress bar; never waits for a key
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,12 +48,17 @@ $PythonOrg = "3.11.9"              # fallback: python.org installer (last 3.11 w
 $MinVramMb = 2800                # Whisper 'medium' + Demucs fit in 3 GB
 
 function Say($text) { Write-Host $text -ForegroundColor Cyan }
+function Step([int] $Percent, [string] $Text) {
+    # progress for the Setup program's bar (a plain line in the console)
+    if ($Gui) { Write-Host "@@ $Percent $Text" } else { Say $Text }
+}
 function Note($text) { Write-Host "  $text" }
 function Fail($text) {
     Write-Host ""
     Write-Host "Setup could not finish: $text" -ForegroundColor Red
     Write-Host "Run Install.bat in $App to try again; the README's Troubleshooting section has more."
-    if ($FromSetup) { Write-Host ""; Read-Host "Press Enter to close this window" | Out-Null }
+    if ($Gui) { Write-Host "@@FAIL $text" }
+    elseif ($FromSetup) { Write-Host ""; Read-Host "Press Enter to close this window" | Out-Null }
     exit 1
 }
 
@@ -95,6 +102,46 @@ function Get-Uv {
 function Invoke-Uv([string[]] $UvArgs) {
     & $script:Uv @UvArgs
     if ($LASTEXITCODE -ne 0) { Fail "uv $($UvArgs -join ' ') failed (exit code $LASTEXITCODE)." }
+}
+
+function Get-FolderMb([string] $Dir) {
+    if (-not (Test-Path $Dir)) { return 0 }
+    $sum = (Get-ChildItem $Dir -Recurse -File -ErrorAction SilentlyContinue |
+            Measure-Object Length -Sum).Sum
+    if (-not $sum) { return 0 }
+    return [int]($sum / 1MB)
+}
+
+function Invoke-UvWatched([string[]] $UvArgs, [int] $From, [int] $To, [string] $What,
+                          [int] $DownloadMb, [int] $ExpectMb) {
+    # a long uv download: progress from how much uv's cache has grown (the
+    # downloads plus their unpacked files, about $ExpectMb MB in all); uv itself
+    # shows no progress when its output isn't a console
+    $out = Join-Path $Tools "uv-out.txt"
+    $err = Join-Path $Tools "uv-err.txt"
+    $start = Get-FolderMb $env:UV_CACHE_DIR
+    $argLine = ($UvArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join " "
+    $p = Start-Process -FilePath $script:Uv -ArgumentList $argLine -NoNewWindow -PassThru `
+        -RedirectStandardOutput $out -RedirectStandardError $err
+    $null = $p.Handle          # without this, Windows PowerShell loses the exit code
+    $last = -1
+    while (-not $p.WaitForExit(2000)) {
+        $mb = [Math]::Max(0, (Get-FolderMb $env:UV_CACHE_DIR) - $start)
+        # the download is most of the wait; unpacking (the rest of the growth) is quick
+        $f = 0.9 * [Math]::Min(1.0, $mb / [double]$DownloadMb) +
+             0.1 * [Math]::Min(1.0, [Math]::Max(0, $mb - $DownloadMb) / [double]($ExpectMb - $DownloadMb))
+        $pct = $From + [int](($To - $From) * $f)
+        if ($pct -ne $last -or $Gui) {
+            Step $pct ("{0}... {1}%" -f $What, [int](100 * $f))
+            $last = $pct
+        }
+    }
+    $p.WaitForExit()
+    Write-Host ("(uv's cache grew by {0:N0} MB)" -f ((Get-FolderMb $env:UV_CACHE_DIR) - $start))
+    foreach ($f in @($out, $err)) {
+        if (Test-Path $f) { Get-Content $f | ForEach-Object { Write-Host $_ }; Remove-Item $f -Force }
+    }
+    if ($p.ExitCode -ne 0) { Fail "uv $($UvArgs -join ' ') failed (exit code $($p.ExitCode))." }
 }
 
 function Get-PythonOrg {
@@ -189,19 +236,21 @@ try {
     $env:UV_CACHE_DIR = Join-Path $Tools "cache"
     $env:UV_LINK_MODE = "copy"
     $env:UV_HTTP_TIMEOUT = "300"           # torch wheels are big
+    $env:UV_PYTHON_INSTALL_BIN = "0"       # no python3.11.exe in ~\.local\bin
+    $env:UV_PYTHON_INSTALL_REGISTRY = "0"  # and no Windows registry entry for it
 
-    Say "[1/5] Getting uv..."
+    Step 2 "Getting uv..."
     $script:Uv = Get-Uv
     Note "using $script:Uv"
 
-    Say "[2/5] Python 3.11 and the app's private environment (.venv)..."
+    Step 6 "Getting Python 3.11..."
     if (Test-Venv) {
         Note "already there"
     } else {
         New-Venv
     }
 
-    Say "[3/5] PyTorch (used by Demucs vocal isolation and forced alignment)..."
+    Step 12 "Checking the graphics card..."
     $gpu = Find-Gpu
     $useGpu = $false
     if ($Torch -eq "gpu") {
@@ -223,18 +272,24 @@ try {
     $build = if ($useGpu) { "CUDA 12.6 (GPU, about 2.5 GB download)" } else { "CPU (about 250 MB download)" }
     Note "installing torch $TorchVersion, $build"
     # --reinstall-package: switching between the GPU and CPU builds needs a real reinstall
-    Invoke-Uv @("pip", "install", "--python", $Py, "--index-url", $index,
-                "--reinstall-package", "torch", "--reinstall-package", "torchaudio",
-                "torch==$TorchVersion", "torchaudio==$TorchVersion")
+    $torchDl = if ($useGpu) { 2600 } else { 260 }      # MB downloaded
+    $torchMb = if ($useGpu) { 6500 } else { 1210 }     # cache growth: downloaded + unpacked
+    Invoke-UvWatched @("pip", "install", "--python", $Py, "--index-url", $index,
+                       "--reinstall-package", "torch", "--reinstall-package", "torchaudio",
+                       "torch==$TorchVersion", "torchaudio==$TorchVersion") `
+        15 60 $(if ($useGpu) { "Downloading PyTorch (about 2.5 GB)" } else { "Downloading PyTorch (about 250 MB)" }) $torchDl $torchMb
 
-    Say "[4/5] The other libraries (Whisper, librosa, yt-dlp...)..."
-    Invoke-Uv @("pip", "install", "--python", $Py, "-r", (Join-Path $PSScriptRoot "requirements-lock.txt"))
+    Step 60 "Downloading Whisper, librosa and the other libraries..."
+    Invoke-UvWatched @("pip", "install", "--python", $Py, "-r", (Join-Path $PSScriptRoot "requirements-lock.txt")) `
+        60 85 "Downloading Whisper, librosa and the other libraries" 330 830
+    Step 85 "Updating yt-dlp..."
     Invoke-Uv @("pip", "install", "--python", $Py, "--upgrade", "yt-dlp")
     if ($useGpu) {
-        Invoke-Uv @("pip", "install", "--python", $Py, "-r", (Join-Path $PSScriptRoot "requirements-gpu.txt"))
+        Invoke-UvWatched @("pip", "install", "--python", $Py, "-r", (Join-Path $PSScriptRoot "requirements-gpu.txt")) `
+            86 94 "Downloading NVIDIA libraries for Whisper" 1100 2600
     }
 
-    Say "[5/5] Checking..."
+    Step 95 "Checking that everything loads..."
     & $Py (Join-Path $PSScriptRoot "check_install.py")
     if ($LASTEXITCODE -ne 0) { Fail "some libraries did not load (see above)." }
     if ($useGpu) {
@@ -263,7 +318,8 @@ try {
     Write-Host ""
     Write-Host "Done. Start the app with run.bat or the UltraStar Song Manager shortcut." -ForegroundColor Green
     Write-Host "The first song you generate downloads the speech and vocal models (about 2 GB, once)."
-    if ($FromSetup) { Start-Sleep -Seconds 3 }
+    Step 100 "Done"
+    if ($FromSetup -and -not $Gui) { Start-Sleep -Seconds 3 }
     exit 0
 } catch {
     Fail $_.Exception.Message

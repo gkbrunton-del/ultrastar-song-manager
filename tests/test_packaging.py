@@ -78,3 +78,16 @@ def test_run_bat_prefers_the_apps_own_venv():
     bat = read("run.bat")
     assert bat.index(r'set "VENV=%~dp0.venv"') < bat.index('set "VENV=%USM_VENV%"')
     assert "Gordon" not in bat
+
+
+def test_setup_downloads_hidden_with_a_progress_bar():
+    iss = read("installer", "UltraStarSongManager.iss")
+    ps = read("installer", "install.ps1")
+    assert "ExecAndLogOutput('powershell.exe'" in iss and "SW_HIDE" in iss
+    assert "-Gui" in iss and "CreateOutputProgressPage" in iss
+    assert '"@@ ' in iss and "'@@FAIL '" in iss                  # the lines the script writes
+    assert 'Write-Host "@@ $Percent $Text"' in ps and 'Write-Host "@@FAIL $text"' in ps
+    assert "Read-Host" not in ps.split("elseif ($FromSetup)")[0].split("function Fail")[1]
+    # uv must not put python3.11.exe on the PATH or in the registry
+    assert '$env:UV_PYTHON_INSTALL_BIN = "0"' in ps and '$env:UV_PYTHON_INSTALL_REGISTRY = "0"' in ps
+    assert "$null = $p.Handle" in ps                             # keeps uv's exit code

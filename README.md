@@ -27,8 +27,8 @@ timing and pitch), and keeps your karaoke library in order. For Windows 10 and 1
    rights. Windows SmartScreen may say it doesn't know the publisher: click
    **More info**, then **Run anyway**.
 2. Setup copies the app to `%LOCALAPPDATA%\Programs\UltraStar Song Manager` and then
-   downloads a private Python 3.11 and the libraries into that folder. A console window
-   shows the progress; it takes 5 to 30 minutes depending on your connection.
+   downloads a private Python 3.11 and the libraries into that folder, with a progress
+   bar; it takes 5 to 30 minutes depending on your connection.
 3. Start **UltraStar Song Manager** from the Start menu or the Desktop, and pick the
    folder that holds (or will hold) your song folders.
 
@@ -85,8 +85,9 @@ run.bat --edit "path\to\chart.txt"  # open the Chart Editor
 ## Troubleshooting
 
 - **"isn't set up yet"** when starting: run **Install.bat** in the app's folder.
-- **Setup's console closed with an error**: run **Install.bat** to see the message and
-  try again. Behind a firewall or proxy, the downloads from github.com (uv and Python),
+- **Setup said downloading the components did not finish**: its message and
+  `install.log` in the app's folder say why. Run *UltraStar Song Manager - repair or
+  update libraries* from the Start menu (or **Install.bat**) to try again. Behind a firewall or proxy, the downloads from github.com (uv and Python),
   pypi.org and download.pytorch.org must be allowed.
 - **Generating doesn't use the graphics card**: the generator's log says which device it
   uses. Update the NVIDIA driver, then run **Install.bat** again.
