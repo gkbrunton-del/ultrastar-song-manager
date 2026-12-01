@@ -212,3 +212,28 @@ def test_damaged_scan_cache_file_is_ignored(tmp_path, monkeypatch):
     monkeypatch.setattr(library, "_cache", {})
     monkeypatch.setitem(library._disk, "loaded", False)
     assert library.scan(str(tmp_path))[0].title == "Wonderwall"
+
+
+def test_quick_scan_leaves_the_mp3s_closed_and_fill_tags_finishes_it(tmp_path, monkeypatch):
+    no_year = [l for l in CHART if not l.startswith("#YEAR")]
+    make_song(tmp_path, "Oasis - Wonderwall", chart=no_year)             # needs the mp3 tags
+    make_song(tmp_path, "Blur - Song 2", chart=no_year[:2] + ["#YEAR:1997", "#GENRE:Rock"]
+              + no_year[2:])                                                # doesn't
+    opened = []
+    monkeypatch.setattr(library, "read_tags", lambda p: opened.append(os.path.basename(p))
+                        or {"year": "1995", "genre": "Britpop"})
+    quick = library.scan(str(tmp_path), tags=False)
+    assert opened == []
+    assert [(e.name, e.year, e.tags_pending) for e in quick] == [
+        ("Blur - Song 2", "1997", False), ("Oasis - Wonderwall", "", True)]
+    seen = []
+    assert [e.name for e in library.fill_tags(quick, lambda i, n: seen.append((i, n)))] == \
+        ["Oasis - Wonderwall"]
+    assert opened == ["Oasis - Wonderwall.mp3"] and seen == [(1, 1)]
+    assert (quick[1].year, quick[1].genre, quick[1].tags_pending) == ("1995", "Britpop", False)
+    library._cache.clear()
+    assert library.scan(str(tmp_path)) == quick                     # same as a full read
+    opened.clear()
+    monkeypatch.setitem(library._disk, "loaded", False)              # next start: from disk,
+    again = library.scan(str(tmp_path), tags=False)                  # tags already there
+    assert opened == [] and again[1].year == "1995" and not again[1].tags_pending

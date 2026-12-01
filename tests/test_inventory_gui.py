@@ -442,3 +442,27 @@ def test_scan_progress_says_how_long_and_why_when_slow():
     now[0] = 4.0
     q(1000, 2230)                            # quick: just the count and time left
     assert "s left" in texts[-1] and "first time" not in texts[-1]
+
+
+def test_list_shows_before_the_mp3_tags_are_read(tmp_path, root, monkeypatch):
+    from tkinter import ttk
+
+    from ultrastar import library
+    song(tmp_path, "A - One")                       # its chart has no year: mp3 tags
+    monkeypatch.setattr(library, "read_tags", lambda p: {"year": "1999", "genre": "Pop"})
+    jobs = []
+
+    def run_bg(fn, done, failed=None, progress=None):  # run when the test says so
+        jobs.append(lambda: done(fn(progress or (lambda t: None))))
+    app = make_app(root, tmp_path, run_bg=run_bg)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    jobs.pop(0)()                                   # the folders are read: rows show
+    assert [(r["title"], r["year"]) for r in inv.table.rows] == [("One", "")]
+    assert "year and genre" in inv.status.cget("text") and inv.scanning
+    jobs.pop(0)()                                   # then the tags fill in
+    assert [(r["title"], r["year"], r["genre"]) for r in inv.table.rows] == [
+        ("One", "1999", "Pop")]
+    assert not inv.scanning and inv.status.cget("text") == ""

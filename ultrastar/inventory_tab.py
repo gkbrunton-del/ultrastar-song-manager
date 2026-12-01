@@ -80,7 +80,7 @@ def scan_progress(report, clock=None):
             text += (f", about {max(1, round(secs / 60))} min left" if secs >= 90
                      else f", about {max(5, round(secs / 5) * 5)} s left")
             if took / done > 0.05:       # slower than ~20 folders a second
-                text += ("\nThe first time, every chart and audio file is opened "
+                text += ("\nThe first time, every song's chart is opened "
                          "(slow on a USB or network drive, or while the virus "
                          "scanner checks each file); later starts only re-read "
                          "songs that changed.")
@@ -249,14 +249,36 @@ class InventoryTab:
                 self.table.empty_text = text
                 self.table.redraw()
 
-        def done(entries):
+        def finish():
             self.scanning = False
             self.rescan_btn.state(["!disabled"])
+
+        def done(entries):
             self.table.empty_text = empty
             self.all_rows = [to_row(e) for e in entries]
             self.refilter()
             if loading:
                 self.status.config(text="")
+            if not any(e.tags_pending for e in entries):
+                return finish()
+            # the list is shown; year/genre from the mp3 tags follow (opening
+            # every mp3 is the slow part on a USB stick)
+            self.status.config(text="Reading year and genre from the audio files...")
+
+            def tags_done(_changed):
+                finish()
+                self.all_rows = [to_row(e) for e in entries]
+                self.refilter()
+                self.status.config(text="")
+
+            def tags_failed(err):
+                finish()
+                self.status.config(text=f"Couldn't read every audio file's tags: {err}")
+            self.app.run_bg(
+                lambda report: library.fill_tags(entries, lambda i, n: report(
+                    f"Reading year and genre from the audio files: {i} of {n}")
+                    if i % 10 == 0 or i == n else None),
+                tags_done, tags_failed, progress=lambda t: self.status.config(text=t))
 
         def failed(err):
             self.scanning = False
@@ -266,7 +288,7 @@ class InventoryTab:
             self.status.config(text=f"Scan failed: {err}")
 
         def work(report):
-            return library.scan(root_dir, scan_progress(report))
+            return library.scan(root_dir, scan_progress(report), tags=False)
         self.app.run_bg(work, done, failed, progress=progress)
 
     def health_check(self):

@@ -35,6 +35,8 @@ class SongEntry:
     confidence: object = None   # 0-100 from the last generation (confidence.py), or None
     confidence_note: str = ""   # why, for the tooltip
     duet: bool = False          # the chart has two singers (#P1/#P2)
+    tags_pending: bool = False  # year/genre may still come from the mp3's tags
+                                # (scan(tags=False); fill_tags reads them)
 
     @property
     def name(self):
@@ -100,7 +102,7 @@ def _listing(folder):
 _cache = {}
 
 
-def read_song(folder, issues=None, cached=False):
+def read_song(folder, issues=None, cached=False, tags=True):
     """-> SongEntry for one song folder (issues: known_issues(), read once by scan).
     cached=True (scan) reuses the last read while the folder's files (names,
     sizes, times) and its confidence snapshot are unchanged."""
@@ -111,8 +113,10 @@ def read_song(folder, issues=None, cached=False):
         sig = (folder, sig)
     hit = _cache.get(key) if cached and sig is not None else None
     if hit is not None and hit[0] == sig and hit[2] == _meta_time(hit[1].chart):
+        if tags and hit[1].tags_pending:
+            _add_tags(hit[1])
         return dataclasses.replace(hit[1], issue=issue_of(folder, issues))
-    e = _read_song(folder, files, issues)
+    e = _read_song(folder, files, issues, tags)
     if sig is not None:
         _cache[key] = (sig, dataclasses.replace(e), _meta_time(e.chart))
     return e
@@ -130,7 +134,7 @@ def _meta_time(chart):
         return None
 
 
-def _read_song(folder, files, issues=None):
+def _read_song(folder, files, issues=None, tags=True):
     name = os.path.basename(os.path.normpath(folder))
     chart, hdr = "", {}
     charts = [f for f in files if _is_chart_name(f)]
@@ -155,10 +159,20 @@ def _read_song(folder, files, issues=None):
     if chart:
         e.confidence, e.confidence_note = read_confidence(chart)
     if (not e.year or not e.genre) and e.mp3:
-        tags = read_tags(e.mp3)
-        e.year = e.year or tags.get("year", "")
-        e.genre = e.genre or tags.get("genre", "")
+        if tags:
+            _add_tags(e)
+        else:
+            e.tags_pending = True
     return e
+
+
+def _add_tags(e):
+    """Year/genre the chart lacks, from the mp3's tags (opens the mp3: the slow
+    part of reading a library from a USB stick)."""
+    t = read_tags(e.mp3)
+    e.year = e.year or t.get("year", "")
+    e.genre = e.genre or t.get("genre", "")
+    e.tags_pending = False
 
 
 def read_confidence(chart):
@@ -205,13 +219,14 @@ SCAN_THREADS = 8      # folders read at once: a slow drive (USB, network, a viru
                       # scanner checking each file) then costs far less waiting
 
 
-def scan(root, progress=None, current=None):
+def scan(root, progress=None, current=None, tags=True):
     """-> [SongEntry] for every song folder directly under root, in name order.
     progress(done, total) is called about 5 times a second while reading (big
     libraries on slow drives take a while); current(), if given, is replaced by
     a function giving the folders being read right now (to show a slow one).
     Folders read before (this run or an earlier one, see load_scan_cache)
-    whose files haven't changed aren't read again."""
+    whose files haven't changed aren't read again.  tags=False doesn't open
+    the mp3s (entries with tags_pending get their year/genre from fill_tags)."""
     import threading
     import time
     from concurrent.futures import ThreadPoolExecutor
@@ -228,7 +243,7 @@ def scan(root, progress=None, current=None):
         with lock:
             busy.add(f)
         try:
-            return read_song(f, issues, cached=True)
+            return read_song(f, issues, cached=True, tags=tags)
         finally:
             with lock:
                 busy.discard(f)
@@ -250,10 +265,35 @@ def scan(root, progress=None, current=None):
     return out
 
 
+def fill_tags(entries, progress=None):
+    """Read the mp3 tags of the entries scan(tags=False) left tags_pending
+    (8 at once), in place, and keep them in the scan cache.  -> the entries
+    that changed."""
+    from concurrent.futures import ThreadPoolExecutor
+    todo = [e for e in entries if e.tags_pending]
+
+    def one(e):
+        try:
+            _add_tags(e)
+        except Exception:                 # an unreadable mp3: no tags, like before
+            e.tags_pending = False
+        hit = _cache.get(os.path.normcase(os.path.abspath(e.folder)))
+        if hit is not None and hit[1].chart == e.chart and hit[1].mp3 == e.mp3:
+            hit[1].year, hit[1].genre, hit[1].tags_pending = e.year, e.genre, False
+    from concurrent.futures import as_completed
+    with ThreadPoolExecutor(SCAN_THREADS) as ex:      # progress from this thread only
+        for i, _ in enumerate(as_completed([ex.submit(one, e) for e in todo]), 1):
+            if progress:
+                progress(i, len(todo))
+    if todo:
+        save_scan_cache()
+    return todo
+
+
 # ------------------------------------------------- scan cache on disk ---
 # What scan() read, kept between runs, so the app's next start only lists each
 # folder instead of opening every chart and mp3 again.
-SCAN_CACHE_VERSION = 1
+SCAN_CACHE_VERSION = 2
 _disk = {"loaded": False}
 
 
