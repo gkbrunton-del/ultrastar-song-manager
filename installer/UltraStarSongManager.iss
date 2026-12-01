@@ -70,6 +70,10 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\run.bat"; WorkingDir: "{app}"
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\install.ps1"" -NoShortcuts -FromSetup -Torch {code:TorchChoice}"; WorkingDir: "{app}"; StatusMsg: "Downloading Python and the AI libraries (up to 3 GB). This can take a while; progress shows in the console window..."; Flags: waituntilterminated
 Filename: "{app}\run.bat"; WorkingDir: "{app}"; Description: "Start {#AppName} now"; Flags: postinstall nowait skipifsilent shellexec runminimized
 
+[UninstallRun]
+; on PCs where uv's Python couldn't be used, install.ps1 put python.org's Python in .tools
+Filename: "{app}\.tools\python-3.11.9-amd64.exe"; Parameters: "/uninstall /quiet"; Flags: skipifdoesntexist runhidden waituntilterminated; RunOnceId: "PythonOrg"
+
 [UninstallDelete]
 ; the private Python and libraries the installer downloaded, and Python's caches
 Type: filesandordirs; Name: "{app}\.venv"

@@ -65,7 +65,11 @@ def test_scripts_are_ascii_with_windows_line_ends():
 def test_installer_uses_the_tested_torch_and_python():
     ps = read("installer", "install.ps1")
     assert '$TorchVersion = "2.7.1"' in ps and "/whl/cu126" in ps and "/whl/cpu" in ps
-    assert '"--python", "3.11"' in ps
+    assert "venv --python 3.11 --python-preference only-managed" in ps
+    # Windows may refuse uv's 3.11 folder link (os error 448): fallbacks that keep tkinter
+    assert "Get-PythonOrg" in ps and "only-system" in ps and "Test-Tk" in ps
+    assert "python-3.11.9-amd64.exe" in read("installer", "UltraStarSongManager.iss")
+    assert '$PythonOrg = "3.11.9"' in ps
     readme = read("README.md")
     assert "Install.bat" in readme and "528.33" in readme and "528.33" in ps
 

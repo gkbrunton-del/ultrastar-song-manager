@@ -2,7 +2,7 @@
 import importlib
 import sys
 
-MODS = ["numpy", "librosa", "soundfile", "faster_whisper", "pyphen", "mutagen", "pygame",
+MODS = ["tkinter", "numpy", "librosa", "soundfile", "faster_whisper", "pyphen", "mutagen", "pygame",
         "cv2", "PIL", "sv_ttk", "demucs", "torchaudio", "yt_dlp", "imageio_ffmpeg"]
 
 

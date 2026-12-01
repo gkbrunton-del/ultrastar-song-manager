@@ -41,6 +41,7 @@ $TorchVersion = "2.7.1"
 $CudaIndex = "https://download.pytorch.org/whl/cu126"
 $CpuIndex = "https://download.pytorch.org/whl/cpu"
 $MinDriver = [version]"528.33"   # oldest Windows driver for CUDA 12.x builds
+$PythonOrg = "3.11.9"              # fallback: python.org installer (last 3.11 with one)
 $MinVramMb = 2800                # Whisper 'medium' + Demucs fit in 3 GB
 
 function Say($text) { Write-Host $text -ForegroundColor Cyan }
@@ -95,6 +96,65 @@ function Invoke-Uv([string[]] $UvArgs) {
     if ($LASTEXITCODE -ne 0) { Fail "uv $($UvArgs -join ' ') failed (exit code $LASTEXITCODE)." }
 }
 
+function Get-PythonOrg {
+    # python.org's installer, quietly, for this user only, into .tools\python311
+    $dir = Join-Path $Tools "python311"
+    $exe = Join-Path $dir "python.exe"
+    if (Test-Path $exe) { return $exe }
+    New-Item -ItemType Directory -Force $Tools | Out-Null
+    $setup = Join-Path $Tools "python-$PythonOrg-amd64.exe"
+    $url = "https://www.python.org/ftp/python/$PythonOrg/python-$PythonOrg-amd64.exe"
+    Note "downloading Python $PythonOrg from $url"
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $setup
+    $argList = @("/quiet", "InstallAllUsers=0", "TargetDir=`"$dir`"", "Include_launcher=0",
+                 "InstallLauncherAllUsers=0", "PrependPath=0", "Shortcuts=0", "AssociateFiles=0",
+                 "Include_doc=0", "Include_test=0", "Include_tcltk=1", "Include_pip=1")
+    $p = Start-Process -FilePath $setup -ArgumentList $argList -Wait -PassThru
+    if (-not (Test-Path $exe)) {
+        Fail "Python's installer did not finish (exit code $($p.ExitCode)). If Python 3.11 is already installed on this PC, run Install.bat again."
+    }
+    return $exe
+}
+
+function Test-Tk([string] $Python) {
+    $ErrorActionPreference = "Continue"
+    & $Python -c "import tkinter, venv" *> $null
+    $ok = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = "Stop"
+    return $ok
+}
+
+function New-Venv {
+    # 1st choice: uv's own Python download.  On some PCs Windows refuses the folder
+    # link uv makes beside it ("untrusted mount point", os error 448); then use the
+    # Python uv had already unpacked, else a Python 3.11 that is on the PC, else
+    # python.org's installer.
+    $ErrorActionPreference = "Continue"
+    & $script:Uv venv --python 3.11 --python-preference only-managed $Venv
+    $ok = ($LASTEXITCODE -eq 0) -and (Test-Path $Py)
+    $ErrorActionPreference = "Stop"
+    if ($ok) { return }
+    Note "uv's usual Python set-up failed here; trying another way..."
+    $cands = @()
+    $managed = Join-Path $Tools "python"
+    if (Test-Path $managed) {
+        # the real install folders (cpython-3.11.N-...), not the 3.11 link uv couldn't make
+        $cands += Get-ChildItem $managed -Directory -Filter "cpython-3.11.*-windows-x86_64-none" |
+            Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName "python.exe" } |
+            Where-Object { Test-Path $_ }
+    }
+    $ErrorActionPreference = "Continue"
+    $sys = & $script:Uv python find 3.11 --python-preference only-system 2>$null
+    $ErrorActionPreference = "Stop"
+    if ($LASTEXITCODE -eq 0 -and $sys) { $cands += $sys.Trim() }
+    $base = $cands | Where-Object { Test-Tk $_ } | Select-Object -First 1
+    if (-not $base) { $base = Get-PythonOrg }
+    Note "using $base"
+    if (Test-Path $Venv) { Remove-Item -Recurse -Force $Venv }
+    Invoke-Uv @("venv", "--python", $base, $Venv)
+    if (-not (Test-Path $Py)) { Fail "could not make the .venv folder." }
+}
+
 function New-Shortcut($Path, $Target, $Arguments, $Icon) {
     $sh = New-Object -ComObject WScript.Shell
     $s = $sh.CreateShortcut($Path)
@@ -124,7 +184,7 @@ try {
 
     Say "[2/5] Python 3.11 and the app's private environment (.venv)..."
     if (-not (Test-Path $Py)) {
-        Invoke-Uv @("venv", "--python", "3.11", "--python-preference", "only-managed", $Venv)
+        New-Venv
     } else {
         Note "already there"
     }
