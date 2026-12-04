@@ -57,6 +57,9 @@ class Options:
     golden: bool = True
     golden_fraction: float = 0.07  # share of sung beats made golden (~13% of points)
     max_line_words: int = 8        # split longer lyric lines
+    split_semitones: float = 2.0   # fine notes: a "~" pitch step only when it is more
+                                   # than this many semitones from the note before
+    min_step_s: float = 0.15       # fine notes: pitch steps shorter than this join a neighbour
     keep_backing: bool = False     # keep "(backing vocals)" from the lyrics
     octave_shift: int = 0
     bpm: float = 0.0           # 0 = auto
@@ -67,6 +70,8 @@ class Options:
     snap_key: bool = True        # snap notes to the detected musical key
     force_align: bool = True     # re-time lyric words with wav2vec2 forced
                                  # alignment (needs torchaudio + vocal isolation)
+    relisten: bool = True        # transcribe again the sung stretches Whisper
+                                 # skipped (needs vocal isolation)
     fine_notes: bool = True      # split held syllables into pitch steps, start
                                  # notes at the consonant, hold line ends
     learn_edits: bool = True     # use what Chart Editor edits taught (learn.py)

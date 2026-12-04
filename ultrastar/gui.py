@@ -62,6 +62,8 @@ def build_editor(parent, root, app):
     duetv = tk.BooleanVar(value=False)
     goldpct = tk.StringVar(value="7")
     maxwords = tk.IntVar(value=8)
+    splitst = tk.StringVar(value="2")
+    minstep = tk.StringVar(value="0.15")
     from .widgets import Tooltip
 
     outer = ttk.Frame(parent, padding=(2, 12, 2, 2))
@@ -151,12 +153,22 @@ def build_editor(parent, root, app):
             ("Max words per line", lambda f: ttk.Spinbox(f, from_=3, to=16,
                                                          textvariable=maxwords, width=6),
              "Longer lyric lines are split. Hand-made charts keep to about 8;\n"
-             "use fewer for fast songs so a line fits on screen."))):
+             "use fewer for fast songs so a line fits on screen."),
+            ("Split above semitones", lambda f: ttk.Spinbox(f, from_=0, to=12, increment=1,
+                                                            textvariable=splitst, width=6),
+             "Fine notes: a held syllable gets a ~ pitch step only when the pitch moves\n"
+             "by more than this many semitones. 0 = every step; higher = fewer ~ notes."),
+            ("Shortest step (s)", lambda f: ttk.Spinbox(f, from_=0, to=1, increment=0.05,
+                                                        textvariable=minstep, width=6),
+             "Fine notes: pitch steps shorter than this many seconds join the note\n"
+             "before. 0 = keep them all; higher = fewer, longer notes."))):
         lbl = ttk.Label(set_f, text=label)
-        lbl.grid(row=r % 4, column=(r // 4) * 2, sticky="w", padx=(0 if r < 4 else 14, 10),
+        # 5 rows: two columns of settings, so the Options card beside them
+        # keeps its room (4 rows made a third column that cut options off)
+        lbl.grid(row=r % 5, column=(r // 5) * 2, sticky="w", padx=(0 if r < 5 else 14, 10),
                  pady=2)
         w = make(set_f)
-        w.grid(row=r % 4, column=(r // 4) * 2 + 1, sticky="we", pady=2)   # equal widths
+        w.grid(row=r % 5, column=(r // 5) * 2 + 1, sticky="we", pady=2)   # equal widths
         for x in (lbl, w):
             Tooltip(x, tip)
     opts_f = ttk.LabelFrame(mid, text=" Options ", style="Card.TLabelframe",
@@ -208,7 +220,7 @@ def build_editor(parent, root, app):
              "work best) and writes\na duet chart (P1/P2). Stays solo when the voices "
              "don't separate; fix lines in the editor\nwith right-click > Singer."))):
         cb = ttk.Checkbutton(opts_f, text=text, variable=var)
-        cb.grid(row=i % 4, column=i // 4, sticky="w", padx=(0, 18), pady=2)
+        cb.grid(row=i % 5, column=i // 5, sticky="w", padx=(0, 18), pady=2)
         Tooltip(cb, tip)
 
     # ---- actions
@@ -333,8 +345,11 @@ def build_editor(parent, root, app):
         try:
             gold = max(0.0, min(0.5, float(goldpct.get().replace(",", ".") or 7) / 100))
             words = int(maxwords.get())
+            semis = max(0.0, float(splitst.get().replace(",", ".") or 2))
+            step = max(0.0, float(minstep.get().replace(",", ".") or 0.15))
         except (ValueError, tk.TclError):
-            raise ValueError("Golden notes % and Max words per line must be numbers")                 from None
+            raise ValueError("Golden notes %, Max words per line, Split above semitones and "
+                             "Shortest step must be numbers") from None
         o = Options(mp3=v["mp3"].get(), out_dir=v["out"].get(), lyrics=v["lyrics"].get(),
                     title=v["title"].get(), artist=v["artist"].get(), language=lang.get(),
                     model=model.get(), use_demucs=demucs.get(), golden=golden.get(),
@@ -345,6 +360,7 @@ def build_editor(parent, root, app):
                     force_align=forcev.get(), freestyle_adlibs=freestylev.get(),
                     learn_edits=learnv.get(), duet=duetv.get(),
                     golden_fraction=gold, max_line_words=max(3, words),
+                    split_semitones=semis, min_step_s=step,
                     fill_text=(fillword.get().strip() or "nah") if fillv.get() else "")
         o.mp3 = o.mp3.strip().strip('"')
         return o

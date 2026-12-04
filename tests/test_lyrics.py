@@ -350,3 +350,53 @@ def test_fetch_lyrics_returns_other_versions_of_about_the_same_length():
     assert got["plain"] == "Strumming my pain"
     assert [o["plain"] for o in got["others"]] == [full["plainLyrics"]]   # not the 298 s one
     assert any("q=Killing+Me+Softly+Fugees" in u for u in seen)
+
+
+# ------------------------------------------- Whisper's misses (relisten) ---
+def test_drop_collapsed_removes_runs_of_zero_length_words_only():
+    w = [Word("My", 28.1, 29.1), Word("heart", 29.1, 29.98)]
+    w += [Word(t, 29.98, 29.98) for t in "was broken my heart".split()]
+    w += [Word("was", 30.2, 31.0), Word("a", 31.0, 31.02), Word("b", 31.02, 31.04),
+          Word("broken", 31.04, 32.0)]
+    kept, dropped = align.drop_collapsed(w)
+    assert dropped == 4
+    assert [x.text for x in kept] == ["My", "heart", "was", "a", "b", "broken"]  # 2 short ones stay
+
+
+def test_find_asr_holes_only_where_someone_sings():
+    act = np.zeros(int(60 / HOP_S), dtype=bool)
+    act[int(20 / HOP_S):int(30 / HOP_S)] = True          # sung, nothing written
+    asr = [Word("a", 5.0, 6.0), Word("b", 19.5, 20.0), Word("c", 31.0, 31.5),
+           Word("d", 40.0, 40.5)]                         # 31.5-40: silence
+    assert align.find_asr_holes(asr, act, 60.0) == [(20.0, 31.0)]
+    assert align.find_asr_holes([], act, 60.0) == []
+
+
+def test_splice_heard_adds_words_inside_holes_as_never_adlibs():
+    asr = [Word("touched", 42.9, 43.4, prob=0.9), Word("Thank", 59.9, 60.0, prob=0.9)]
+    heard = [Word("you", 45.0, 45.3, prob=0.9), Word("saved", 45.3, 45.6, prob=0.8),
+             Word("ghost", 70.0, 70.5, prob=0.9),       # outside the hole: ignored
+             Word("So", 50.0, 50.5, prob=0.08)]          # unsure guess: ignored
+    out, n = align.splice_heard(asr, [(43.4, 59.9)], heard)
+    assert n == 2
+    assert [w.text for w in out] == ["touched", "you", "saved", "Thank"]
+    assert [w.prob for w in out if w.text in ("you", "saved")] == [0.0, 0.0]
+    # prob 0 = not kept as an ad-lib when the lyrics lack the word
+    words = align.align_lyrics([["touched", "Thank"]], out, None, 80.0)
+    assert [w.text for w in words if w.extra] == []
+
+
+def test_a_synced_last_line_fills_its_window_when_sung_on():
+    """Letter From America ends on 'Lochaber no more' held for ~10 s: with
+    nothing heard after it, the words used to be squeezed into ~3 s."""
+    act = np.zeros(int(40 / HOP_S), dtype=bool)
+    act[int(5 / HOP_S):int(6 / HOP_S)] = True
+    act[int(10 / HOP_S):int(22 / HOP_S)] = True
+    asr = [Word("first", 5.0, 5.5, prob=0.9), Word("line", 5.5, 6.0, prob=0.9)]
+    words = align.align_lyrics([["first", "line"], ["Lochaber", "no", "more"]], asr, act,
+                               40.0, windows=[(5.0, 10.0), (10.0, 22.0)])
+    last = [w for w in words if w.line == 1]
+    assert last[0].start >= 9.6 and last[-1].end > 19.0
+    # untimed lyrics keep the old cap (fade-outs, outro guitar)
+    words = align.align_lyrics([["first", "line"], ["Lochaber", "no", "more"]], asr, act, 40.0)
+    assert [w for w in words if w.line == 1][-1].end < 19.0

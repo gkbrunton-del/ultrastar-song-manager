@@ -110,6 +110,7 @@ def test_main_window_opens_scans_library_switches_theme_and_closes(
         # per-song tuning options reach the pipeline
         assert opts.fine_notes and opts.force_align and opts.freestyle_adlibs
         assert opts.golden_fraction == pytest.approx(0.07) and opts.max_line_words == 8
+        assert opts.split_semitones == 2.0 and opts.min_step_s == pytest.approx(0.15)
         # Dark/Light toggle restyles everything and is remembered
         before = theme.mode()
         btn = next(w for w in widgets(root) if w.winfo_class() == "TButton"
@@ -509,3 +510,24 @@ def test_replacing_a_video_queues_just_the_video_with_the_chosen_link(dl):
     job = t.job.started[0]
     assert job["repair"] == str(d) and job["need"] == ["video"]
     assert job["url"] == "https://youtu.be/better"
+
+
+def test_generator_tab_shows_every_setting_and_option(tmp_path, monkeypatch,
+                                                      no_display_check):
+    """Two more settings (pitch steps) made a third settings column that pushed
+    options off the right edge of the window at its usual size."""
+    settings.put("library", str(tmp_path))
+    monkeypatch.setattr(gui, "ask_library", lambda *a, **k: None)
+    out = {}
+
+    def check(root, made):
+        nb = next(w for w in widgets(root) if w.winfo_class() == "TNotebook")
+        nb.select(1)
+        root.update()
+        right = root.winfo_rootx() + root.winfo_width()
+        cut = [w.cget("text") for w in widgets(nb.nametowidget(nb.tabs()[1]))
+               if w.winfo_class() in ("TCheckbutton", "TLabel", "TSpinbox", "TEntry")
+               and w.winfo_ismapped() and w.winfo_rootx() + w.winfo_width() > right + 1]
+        out["cut"] = cut
+    run_main_window(monkeypatch, check)
+    assert out["cut"] == []

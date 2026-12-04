@@ -20,6 +20,12 @@ def main():
                     help="share of sung beats marked golden (default 0.07, about 13%% of points)")
     ap.add_argument("--max-line-words", type=int, default=8,
                     help="split lyric lines longer than this (default 8)")
+    ap.add_argument("--split-semitones", type=float, default=2.0,
+                    help="fine notes: split a held syllable with a ~ step only when the pitch "
+                         "changes by more than this many semitones (default 2)")
+    ap.add_argument("--min-step", type=float, default=0.15,
+                    help="fine notes: pitch steps shorter than this many seconds join "
+                         "the note before (default 0.15)")
     ap.add_argument("--keep-backing", action="store_true",
                     help="keep (backing vocals) in brackets from the lyrics; "
                          "by default they are left out, as in hand-made charts")
@@ -46,6 +52,8 @@ def main():
                     help="last-resort word for wordless singing: the syllable is normally "
                          "taken from what Whisper hears there or the lyrics' 'na na'/'ooh' "
                          "lines (default nah)")
+    ap.add_argument("--no-relisten", action="store_true",
+                    help="don't transcribe again the sung stretches Whisper skipped")
     ap.add_argument("--no-force-align", action="store_true",
                     help="keep Whisper's word times (skip the wav2vec2 forced alignment)")
     ap.add_argument("--duet", action="store_true",
@@ -88,8 +96,9 @@ def main():
                      fine_notes=not a.coarse_notes,
                      use_synced=not a.no_synced, snap_key=not a.no_snap,
                      golden_fraction=a.golden_fraction, max_line_words=a.max_line_words,
+                     split_semitones=a.split_semitones, min_step_s=a.min_step,
                      keep_backing=a.keep_backing,
-                     force_align=not a.no_force_align,
+                     force_align=not a.no_force_align, relisten=not a.no_relisten,
                      learn_edits=not a.no_learn, duet=a.duet,
                      fill_text="" if a.no_fill else a.fill_text))
     if a.preview:

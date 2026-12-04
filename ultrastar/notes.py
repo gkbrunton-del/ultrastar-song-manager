@@ -133,15 +133,19 @@ def _extend_hold(p, w, times, midi, voiced, min_gap, rms=None, max_hold=1.5,
 # Hand-made charts follow the melody inside a held syllable ("so-o-ong") and
 # start a note at its consonant.  These settings matched the 60 charts of the
 # batch evaluation best (agreement 67.9 -> 74.9 together with shape_timing).
-MELISMA = dict(min_s=0.25, frames=10, tol=1.5, min_run=8)
-MELISMA_OLD = dict(min_s=0.9, frames=24, tol=1.8, min_run=12)
+# `tail`: a last pitch step of at most this many seconds that already has the
+# next syllable's pitch (same word) goes to that syllable (hand_over_tails);
+# None = off.
+MELISMA = dict(min_s=0.25, frames=10, tol=1.5, min_run=8, tail=0.25)
+MELISMA_OLD = dict(min_s=0.9, frames=24, tol=1.8, min_run=12, tail=None)
 
 
 def build_notes(words, times, midi, voiced, lang, octave_shift, melisma=None,
                 rms=None):
     """`melisma`: when a syllable is split into pitch steps (MELISMA keys;
     None = MELISMA): at least `min_s` long with more than `frames` voiced
-    frames, split into runs of `min_run` frames within `tol` semitones."""
+    frames, split into runs of `min_run` frames within `tol` semitones; a
+    short last step at the next syllable's pitch is handed to it (`tail`)."""
     mel = {**MELISMA, **(melisma or {})}
     notes = []
     words = sorted(words, key=lambda w: w.start)
@@ -204,7 +208,32 @@ def build_notes(words, times, midi, voiced, lang, octave_shift, melisma=None,
         if n.pitch is None:
             n.pitch = nxt
     fold_octaves(notes)
+    if mel.get("tail"):
+        hand_over_tails(notes, mel["tail"])
     return notes
+
+
+def hand_over_tails(notes, max_tail=0.25, max_gap=0.12):
+    """A syllable's last pitch step, at most `max_tail` s long, that is already
+    at the next syllable's pitch, inside one word ("bro" 2, "~" 5, "ken" 5):
+    that syllable starts a moment early (the boundary comes from the letter
+    count), so it gets the time instead of a blip of a "~" note.  Across
+    words it is left alone: handing those over too took out 4% of all notes
+    and matched the "~" notes removed in Chart Editor edits (Valerie), but
+    put word starts earlier than hand charts have them (within 0.15 s: -3 to
+    -6 points on Oasis).  Returns how many notes were folded in."""
+    k, i = 0, len(notes) - 2
+    while i >= 1:
+        b, c = notes[i], notes[i + 1]
+        if (b.text == "~" and c.text != "~" and not c.text.startswith(" ")
+                and b.line == c.line
+                and b.t1 - b.t0 <= max_tail and c.t0 - b.t1 <= max_gap
+                and b.pitch == c.pitch):
+            c.t0 = b.t0
+            del notes[i]
+            k += 1
+        i -= 1
+    return k
 
 
 def remeasure_pitch(notes, times, midi, voiced, pre=0.0, min_frames=3):
@@ -259,6 +288,33 @@ def shape_timing(notes, hold=0.3, lead=0.08, tail=0.1, line_gap=0.15, min_len=0.
             else:
                 lim = min(n.t1 + tail, nxt.t0 - line_gap)
             n.t1 = max(n.t1, lim)
+
+
+def merge_held_steps(notes, tol=2.0, min_step=0.15, max_gap=0.05):
+    """Fewer pitch steps (Gordon's choice, 2026-12-02): join a "~" step onto
+    the note before it when, after key snapping and re-measuring
+    (shape_timing), it is no more than `tol` semitones from it (a wobble,
+    not a new note), or when it is shorter than `min_step` s (a blip).  The
+    joined note keeps the pitch of the longer part.  Within a line, touching
+    notes only.  Curated charts split more finely: with 2 / 0.15 s pitch
+    agreement on 43 of them went 74.7 -> 71.7 (notes per hand-chart note
+    1.13 -> 0.97); 0 / 0 keeps every step.
+    Returns how many were joined."""
+    k, i = 0, 1
+    while i < len(notes):
+        a, b = notes[i - 1], notes[i]
+        if (b.text == "~" and a.line == b.line and b.t0 - a.t1 <= max_gap
+                and a.adlib == b.adlib
+                and (abs(b.pitch - a.pitch) <= tol or b.t1 - b.t0 < min_step)):
+            if b.t1 - b.t0 > a.t1 - a.t0:
+                a.pitch, a.pf = b.pitch, b.pf
+            a.t1 = b.t1
+            del notes[i]
+            k += 1
+            i = max(1, i - 1)          # the joined note may now join the one before
+            continue
+        i += 1
+    return k
 
 
 def quantize(notes, gap_s, bpm, min_len=2):

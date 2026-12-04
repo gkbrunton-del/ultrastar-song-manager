@@ -274,3 +274,55 @@ def test_remeasure_pitch_uses_the_notes_final_span_and_keeps_its_octave():
     m = Note(2.5, 2.6, 7, "x", 0)            # nothing sung: unchanged
     nt.remeasure_pitch([m], times, midi, voiced)
     assert m.pitch == 7
+
+
+def test_hand_over_tails_gives_a_short_last_step_to_the_next_syllable():
+    """Sunshine on Leith: 'bro' 2, '~' 5 (0.2 s), 'ken' 5 -> the blip is 'ken'
+    starting early.  A long step, another pitch or a line break stays."""
+    from ultrastar.core import Note
+    from ultrastar.notes import hand_over_tails
+    ns = [Note(12.0, 12.3, 2, " bro", 0), Note(12.3, 12.5, 5, "~", 0),
+          Note(12.5, 13.7, 5, "ken", 0),
+          Note(14.3, 14.6, 2, "My", 1), Note(14.6, 15.2, 5, "~", 1),     # too long
+          Note(15.2, 16.0, 5, " heart", 1), Note(16.0, 16.2, 7, "~", 1),  # other pitch
+          Note(16.2, 16.6, 9, " was", 1), Note(16.6, 16.8, 4, "~", 1),
+          Note(17.0, 17.5, 4, "Next", 2)]                                # next line
+    assert hand_over_tails(ns, 0.25) == 1
+    assert [(n.text, n.t0, n.pitch) for n in ns][:2] == [(" bro", 12.0, 2), ("ken", 12.3, 5)]
+    assert [n.text for n in ns[2:]] == ["My", "~", " heart", "~", " was", "~", "Next"]
+
+
+def test_hand_over_tails_leaves_a_tail_before_the_next_word():
+    """Across words the next word would start earlier than hand charts have it."""
+    from ultrastar.core import Note
+    from ultrastar.notes import hand_over_tails
+    ns = [Note(11.5, 11.6, 5, " was", 0), Note(11.6, 11.8, 2, "~", 0),
+          Note(11.8, 12.3, 2, " bro", 0)]
+    assert hand_over_tails(ns, 0.25) == 0 and len(ns) == 3
+
+
+def test_merge_held_steps_splits_only_big_and_long_enough_steps():
+    """Default: a ~ only for a move of more than 2 semitones lasting 0.15 s+."""
+    from ultrastar.core import Note
+    ns = [Note(46.0, 46.3, 9, " chance", 0), Note(46.3, 46.7, 11, "~", 0),   # 2 st: joined
+          Note(46.7, 47.0, 14, "~", 0),                                       # 5 st: kept
+          Note(47.0, 47.1, 7, "~", 0),                                        # 0.1 s: joined
+          Note(47.2, 47.5, 11, "Next", 1),
+          Note(47.5, 47.9, 11, "~", 1, adlib=True)]           # ad-lib vs sung: kept
+    assert nt.merge_held_steps(ns) == 2
+    assert [(n.text, n.t0, n.t1, n.pitch) for n in ns[:2]] == [(" chance", 46.0, 46.7, 11),
+                                                               ("~", 46.7, 47.1, 14)]
+    assert len(ns) == 4
+
+
+def test_merge_held_steps_settings_and_longer_part_keeps_its_pitch():
+    from ultrastar.core import Note
+
+    def song():
+        return [Note(1.0, 1.1, 5, "was", 0), Note(1.1, 1.5, 9, "~", 0),     # 4 st
+                Note(1.5, 1.6, 7, "~", 0)]                                  # 2 st, 0.1 s
+    ns = song()
+    assert nt.merge_held_steps(ns, tol=0, min_step=0) == 0 and len(ns) == 3   # all kept
+    ns = song()
+    assert nt.merge_held_steps(ns, tol=4, min_step=0) == 2
+    assert [(n.text, n.t1, n.pitch) for n in ns] == [("was", 1.6, 9)]          # longer part's pitch

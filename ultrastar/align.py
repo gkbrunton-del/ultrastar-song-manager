@@ -275,6 +275,7 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
             l2, r2 = max(left, ws - 0.3), min(right, we + 0.3)
             if r2 > l2 + 0.05 * (j - k):       # only if the window fits between
                 left, right = l2, r2             # the neighbouring anchors
+        right_w = right
         if h:
             l2, r2 = max(left, h[0]), min(right, h[1])
             if r2 > l2 + 0.05 * (j - k):
@@ -295,10 +296,19 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
                 head += 1
             while tail > head and toks[tail - 1][0] == next_line:
                 tail -= 1
+        # a synced last line with nothing heard after it may fill its own
+        # window (a long held last line: Letter From America's "Lochaber no
+        # more" was squeezed into 3 s of its 11)
+        fill_to = None
+        if (win is not None and (j == n or toks[j][0] != li)
+                and not any(firm[m] is not None for m in range(j, n))):
+            fill_to = min(right_w, win[li][1])
         parts = []
         lo, hi = left, right
         if head > k:
             e = min(right, left + _span(head - k))
+            if fill_to is not None and tail == j:
+                e = max(e, fill_to)
             parts.append((k, head, left, e))
             lo = e
         if tail < j:
@@ -312,6 +322,8 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
                 # nothing heard after this: don't stretch the last lines to
                 # the end of the track (fade-outs, outro guitar)
                 hi = min(hi, lo + 1.5 * _span(tail - head))
+                if fill_to is not None:
+                    hi = max(hi, fill_to)
             parts.append((head, tail, lo, hi))
         for a, b, l2, r2 in parts:
             wts = [max(2, len(toks[m][1])) for m in range(a, b)]
@@ -353,3 +365,54 @@ def fix_overlaps(words):
         if w.end < w.start + 0.08:
             w.end = w.start + 0.08
         prev_end = w.end
+
+
+def drop_collapsed(asr, max_dur=0.05, min_run=3):
+    """Whisper sometimes writes a run of words with no length, all at one
+    instant: on a repeated line it copies the lyric prompt instead of
+    listening (Sunshine on Leith: "my heart was broken" written four times
+    where it is sung twice).  Such runs are not anchors for anything: drop
+    runs of `min_run` or more words shorter than `max_dur` s.
+    -> (kept words, number dropped)."""
+    out, run, dropped = [], [], 0
+    for w in list(asr) + [None]:
+        if w is not None and w.end - w.start < max_dur:
+            run.append(w)
+            continue
+        if len(run) >= min_run:
+            dropped += len(run)
+        else:
+            out.extend(run)
+        run = []
+        if w is not None:
+            out.append(w)
+    return out, dropped
+
+
+def find_asr_holes(asr, act, audio_end, min_gap=3.0, min_act=0.5):
+    """Stretches of singing Whisper wrote nothing for: gaps of `min_gap` s or
+    more between its words (or before the first / after the last) in which
+    the isolated vocal is active at least `min_act` of the time.  Whisper
+    skips repeated lines and sometimes a whole 30 s window; the lyric
+    words of such a stretch were then only guessed (spread evenly), which
+    is the mid-song drift that comes right again later.  -> [(start, end)]."""
+    if not asr:
+        return []
+    edges = [(0.0, asr[0].start)] + [(a.end, b.start) for a, b in zip(asr, asr[1:])]
+    edges.append((asr[-1].end, audio_end))
+    return [(s, e) for s, e in edges
+            if e - s >= min_gap and active_frac(act, s, e) >= min_act]
+
+
+def splice_heard(asr, holes, heard, slack=0.1, min_prob=0.3):
+    """Add the words a second listen `heard` inside the `holes` to `asr`
+    (sorted by time), only those Whisper is fairly sure of (`min_prob`: on
+    a long wordless "babe-e-e" it guesses unsure words, which pulled a lyric
+    line half a minute out of place).  They come with prob 0: they help place
+    lyric words, but are never kept as ad-libs on their own (a second listen
+    to a short clip invents more).  -> (words, number added)."""
+    from dataclasses import replace
+    add = [replace(w, prob=0.0, seg_end=False) for w in heard
+           if w.prob >= min_prob
+           and any(s - slack <= (w.start + w.end) / 2 <= e + slack for s, e in holes)]
+    return sorted(list(asr) + add, key=lambda w: w.start), len(add)

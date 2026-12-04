@@ -17,7 +17,8 @@ import tempfile
 
 import numpy as np
 
-from .align import active_frac, align_lyrics, assign_lines
+from .align import (active_frac, align_lyrics, assign_lines, drop_collapsed, find_asr_holes,
+                    splice_heard)
 from .audio import activity_mask, estimate_bpm, frame_rms, separate_vocals
 from .chart import mark_freestyle, mark_golden, tidy_lines, write_txt
 from .core import LANGS, SR
@@ -27,7 +28,7 @@ from .gpu import DLL_DIRS
 from .lyrics import (backing_key, backing_words, fetch_lyrics, lrc_to_lines, parse_lrc,
                      parse_lyrics, read_lyrics)
 from .metadata import clean_title, collect_tags, guess_artist_title, read_tags
-from .notes import MELISMA_OLD, build_notes, quantize, shape_timing
+from .notes import MELISMA_OLD, build_notes, merge_held_steps, quantize, shape_timing
 from .pitch import KEY_NAMES, estimate_key, snap_to_key, track_pitch
 from .transcribe import transcribe, transcribe_clips
 
@@ -90,6 +91,59 @@ def cached_transcribe(vocals, opts, log, prompt, pitch_cache):
         except OSError:
             pass
     return words
+
+
+def relisten(asr, vocals, act, audio_end, opts, log, pitch_cache=None):
+    """Whisper's misses, mended before the lyrics are aligned: drop runs of
+    zero-length words (a line copied from the prompt, not heard) and
+    transcribe again, on their own, the sung stretches it wrote nothing for
+    (repeated lines, or a whole 30 s window, skipped).  Unheard lyrics were
+    only guessed into place there, which made a chart drift mid-song and come
+    right again later.  Whisper had such holes in 28 of 44 evaluation songs.
+    Whole pipeline on 43 curated charts: word starts within 0.3 s 78.3% ->
+    79.8%, within 1 s 90.4% -> 91.8%, pitch agreement 73.5 -> 74.3; Sunshine
+    on Leith vs the hand-edited chart: within 0.3 s 77% -> 82% (44-60 s was
+    1-2 s off).  The clip results are kept next to the cached vocals
+    (pitch_cache set)."""
+    import json
+    from dataclasses import asdict
+
+    from .core import Word
+    asr, dropped = drop_collapsed(asr)
+    if dropped:
+        log(f"  dropped {dropped} Whisper words with no length (copied, not heard)")
+    holes = find_asr_holes(asr, act, audio_end)
+    if not holes:
+        return asr
+    log(f"Listening again to {len(holes)} sung stretch(es) Whisper skipped: " +
+        ", ".join(f"{s:.0f}-{e:.0f}s" for s, e in holes))
+    key = f"{opts.model}|{opts.language}|" + ";".join(f"{s:.2f}-{e:.2f}" for s, e in holes)
+    path = None
+    if pitch_cache:
+        path = (pitch_cache[:-len(f".pitch{PITCH_CACHE_VERSION}.npz")]
+                + f".relisten{ASR_CACHE_VERSION}.json")
+    cache = {}
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                cache = json.load(f)
+        except (OSError, ValueError):
+            cache = {}
+    if key in cache:
+        heard = [Word(**w) for w in cache[key]]
+    else:
+        heard = transcribe_clips(vocals, SR, holes, opts, log)
+        if path and heard:
+            cache[key] = [asdict(w) for w in heard]
+            try:
+                with open(path + ".part", "w", encoding="utf-8") as f:
+                    json.dump(cache, f)
+                os.replace(path + ".part", path)
+            except OSError:
+                pass
+    asr, added = splice_heard(asr, holes, heard)
+    log(f"  {added} words heard on the second listen")
+    return asr
 
 
 def start_year_genre(meta, opts):
@@ -421,6 +475,8 @@ def generate(opts, log=print):
             if best is not fetched:
                 fetched = best
                 lyric_lines, windows, raw_lyrics = fetched_lines(fetched, opts, log)
+        if opts.relisten and isolated:
+            asr = relisten(asr, vocals, act, audio_end, opts, log, pitch_cache)
         if lyric_lines:
             log("Aligning supplied lyrics to transcription...")
             words = align_lyrics(lyric_lines, asr, act, audio_end, opts.include_extras,
@@ -503,6 +559,10 @@ def generate(opts, log=print):
         log(f"{nlines} lyric lines (max {opts.max_line_words} words each)")
         if opts.fine_notes:
             shape_timing(notes, pitch=(times, midi, voiced))
+            k = merge_held_steps(notes, opts.split_semitones, opts.min_step_s)
+            if k:
+                log(f"  joined {k} small pitch steps (<= {opts.split_semitones:g} semitones "
+                    f"or < {opts.min_step_s:g} s) into the note before")
         if opts.freestyle_adlibs and lyric_lines:
             k = mark_freestyle(notes)
             if k:

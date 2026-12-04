@@ -276,3 +276,50 @@ def test_demucs_failure_log_shows_the_error_not_the_progress_bar(tmp_path, monke
     assert audio.separate_vocals("song.mp3", str(tmp_path), logs.append) is None
     fail = next(m for m in logs if "failed (exit code 1)" in m)
     assert fail.endswith("OSError: no space left") and "seconds/s" not in fail
+
+
+def test_cli_no_relisten(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "generate", lambda o, log=print: seen.append(o) or "x.txt")
+    run_main(monkeypatch, "song.mp3", "--no-relisten")
+    run_main(monkeypatch, "song.mp3")
+    assert [o.relisten for o in seen] == [False, True]
+
+
+def test_relisten_fills_a_skipped_stretch_and_caches_it(tmp_path, monkeypatch):
+    """Whisper skipped 44-60 s of singing (Sunshine on Leith): that stretch is
+    transcribed again on its own; a re-run reuses the clip result."""
+    import numpy as np
+    from ultrastar.core import Word
+    act = np.zeros(int(70 / core.HOP_S), dtype=bool)
+    act[int(43 / core.HOP_S):int(62 / core.HOP_S)] = True
+    asr = [Word("touched", 42.9, 43.4), Word("it", 43.4, 44.7)]
+    asr += [Word(t, 44.7, 44.7) for t in "my heart was broken".split()]   # copied, not heard
+    asr += [Word("Thank", 59.9, 60.5)]
+    calls = []
+
+    def clips(y, sr, regions, opts, log):
+        calls.append(regions)
+        return [Word("my", 47.5, 48.0), Word("tears", 48.0, 49.0)]
+    monkeypatch.setattr(pipeline, "transcribe_clips", clips)
+    pc = str(tmp_path / f"song.1.2.pitch{pipeline.PITCH_CACHE_VERSION}.npz")
+    logs = []
+    opts = core.Options(mp3="x.mp3")
+    out = pipeline.relisten(asr, None, act, 70.0, opts, logs.append, pc)
+    assert [w.text for w in out] == ["touched", "it", "my", "tears", "Thank"]
+    assert calls == [[(44.7, 59.9)]]
+    assert any("dropped 4 Whisper words" in m for m in logs)
+    again = pipeline.relisten(asr, None, act, 70.0, opts, logs.append, pc)
+    assert [w.text for w in again] == [w.text for w in out] and len(calls) == 1
+    # nothing skipped: Whisper isn't asked again
+    assert pipeline.relisten(asr[:2], None, act[:int(44 / core.HOP_S)], 44.0, opts,
+                             logs.append, pc) == asr[:2]
+    assert len(calls) == 1
+
+
+def test_cli_pitch_step_settings(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "generate", lambda o, log=print: seen.append(o) or "x.txt")
+    run_main(monkeypatch, "song.mp3", "--split-semitones", "3", "--min-step", "0.2")
+    run_main(monkeypatch, "song.mp3")
+    assert [(o.split_semitones, o.min_step_s) for o in seen] == [(3.0, 0.2), (2.0, 0.15)]
