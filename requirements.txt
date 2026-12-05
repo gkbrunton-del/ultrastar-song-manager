@@ -16,7 +16,8 @@ demucs
 # torchaudio build that matches your torch, e.g. for torch 2.7.1 + CUDA 12.6:
 #   pip install torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu126
 # torchaudio
-# Song Downloads tab: YouTube downloads (keep it current: pip install -U yt-dlp)
-yt-dlp
+# Song Downloads tab: YouTube downloads (keep it current: pip install -U "yt-dlp[default]");
+# [default] adds yt-dlp-ejs, which YouTube needs together with Deno (winget install DenoLand.Deno)
+yt-dlp[default]
 # ffmpeg: the system one is used (winget install Gyan.FFmpeg); optional fallback:
 # imageio-ffmpeg

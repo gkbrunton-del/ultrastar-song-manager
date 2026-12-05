@@ -32,7 +32,7 @@ def test_lock_covers_every_requirement_but_torch():
     pinned = [ln for ln in read("installer", "requirements-lock.txt").splitlines()
               if ln and not ln.startswith("#")]
     loose = [ln for ln in pinned if "==" not in ln]
-    assert sorted(loose) == ["imageio-ffmpeg", "yt-dlp"]
+    assert sorted(loose) == ["imageio-ffmpeg", "yt-dlp[default]"]
 
 
 def test_setup_script_files_exist():

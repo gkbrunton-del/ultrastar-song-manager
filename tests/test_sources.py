@@ -165,3 +165,77 @@ def test_ffmpeg_extract_and_strip_for_real(tmp_path):
     assert "Video: h264" in probe and "Audio:" not in probe
     import mutagen
     assert str(mutagen.File(mp3, easy=True)["artist"][0]) == "A"
+
+
+class _Fake403YDL:
+    """yt-dlp stand-in whose download is refused with HTTP 403 `fails` times."""
+    calls = 0
+    removed = 0
+    fails = 1
+
+    def __init__(self, opts):
+        self.opts = opts
+        self.cache = self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def remove(self):
+        type(self).removed += 1
+
+    def extract_info(self, url, download):
+        from yt_dlp.utils import DownloadError
+        type(self).calls += 1
+        if type(self).calls <= type(self).fails:
+            raise DownloadError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+        return {"filepath": "x.mp4", "vcodec": "avc1"}
+
+
+def _fake_ydl(monkeypatch, fails):
+    pytest.importorskip("yt_dlp")
+    fake = type("F", (_Fake403YDL,), {"calls": 0, "removed": 0, "fails": fails})
+    monkeypatch.setattr(video, "_ydl", lambda opts=None: fake(opts or {}))
+    return fake
+
+
+def test_a_403_clears_the_cache_and_retries_once(monkeypatch):
+    fake = _fake_ydl(monkeypatch, fails=1)
+    said = []
+    path, info = video.download("https://youtu.be/abc", "stem", progress=said.append)
+    assert path == "x.mp4" and fake.calls == 2 and fake.removed == 1
+    assert any("403" in s for s in said)
+
+
+def test_a_lasting_403_says_to_update_yt_dlp(monkeypatch):
+    fake = _fake_ydl(monkeypatch, fails=99)
+    with pytest.raises(video.DownloadFailed) as e:
+        video.download("https://youtu.be/abc", "stem")
+    assert fake.calls == 2                                   # one retry, no more
+    first, *rest = str(e.value).splitlines()
+    assert "403" in first and "update yt-dlp" in first      # the Downloads row shows this
+    assert any("Install.bat" in ln for ln in rest)
+    assert any("HTTP Error 403" in ln for ln in rest)        # yt-dlp's own words kept
+
+
+def test_other_download_errors_are_not_retried(monkeypatch):
+    pytest.importorskip("yt_dlp")
+    from yt_dlp.utils import DownloadError
+    calls = []
+
+    class F(_Fake403YDL):
+        def extract_info(self, url, download):
+            calls.append(url)
+            raise DownloadError("ERROR: [youtube] abc: Video unavailable")
+    monkeypatch.setattr(video, "_ydl", lambda opts=None: F(opts or {}))
+    with pytest.raises(video.DownloadFailed, match="Download failed: .*Video unavailable"):
+        video.download("https://youtu.be/abc", "stem")
+    assert len(calls) == 1
+
+
+def test_yt_dlp_messages_stay_out_of_the_terminal():
+    pytest.importorskip("yt_dlp")
+    with video._ydl() as y:
+        assert isinstance(y.params["logger"], video._QuietLogger)

@@ -283,7 +283,7 @@ try {
     Invoke-UvWatched @("pip", "install", "--python", $Py, "-r", (Join-Path $PSScriptRoot "requirements-lock.txt")) `
         60 85 "Downloading Whisper, librosa and the other libraries" 330 830
     Step 85 "Updating yt-dlp..."
-    Invoke-Uv @("pip", "install", "--python", $Py, "--upgrade", "yt-dlp")
+    Invoke-Uv @("pip", "install", "--python", $Py, "--upgrade", "yt-dlp[default]")
     if ($useGpu) {
         Invoke-UvWatched @("pip", "install", "--python", $Py, "-r", (Join-Path $PSScriptRoot "requirements-gpu.txt")) `
             86 94 "Downloading NVIDIA libraries for Whisper" 1100 2600

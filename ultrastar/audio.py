@@ -61,6 +61,102 @@ def separate_vocals(mp3, workdir, log):
     return None
 
 
+def _header_seconds(path):
+    """The length the file's own header claims (seconds), or None."""
+    try:
+        import mutagen
+        f = mutagen.File(path)
+        return float(f.info.length) if f is not None and f.info else None
+    except Exception:
+        return None
+
+
+def _soundfile_load(path, sr):
+    """librosa.load without its audioread fallback (deprecated, and on a
+    damaged mp3 it gave up after a fraction of a second).  None on failure."""
+    import warnings
+
+    import librosa
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            # librosa warns, then falls back to audioread: stop at the warning
+            warnings.filterwarnings("error", message="PySoundFile failed")
+            y, _ = librosa.load(path, sr=sr, mono=True)
+    except Exception:
+        return None
+    return np.asarray(y, dtype=np.float32)
+
+
+def _ffmpeg_cmd(ffmpeg, path, sr):
+    # -err_detect ignore_err: step over damaged frames instead of stopping
+    return [ffmpeg, "-v", "error", "-nostdin", "-err_detect", "ignore_err", "-i", path,
+            "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
+
+
+def _ffmpeg_load(path, sr, ffmpeg=None):
+    """Decode with ffmpeg, which resyncs past damaged blocks (a run of zero
+    bytes) where libsndfile's mpg123 gives up.  None when there's no ffmpeg."""
+    if ffmpeg is None:
+        from .sources.audio_extract import find_ffmpeg
+        ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return None
+    flags = 0x08000000 if os.name == "nt" else 0          # CREATE_NO_WINDOW
+    try:
+        r = subprocess.run(_ffmpeg_cmd(ffmpeg, path, sr), capture_output=True,
+                           creationflags=flags, timeout=600)
+    except Exception:
+        return None
+    if not r.stdout:                    # ffmpeg may exit non-zero yet decode it all
+        return None
+    n = len(r.stdout) // 4
+    return np.frombuffer(r.stdout[:n * 4], dtype=np.float32).copy()
+
+
+def load_audio(path, sr, log=print, ffmpeg=None):
+    """-> (mono float32 at sr, rescued).  libsndfile first; when it can't read
+    the file, or stops well short of the length the header claims (a damaged
+    spot in the mp3), ffmpeg decodes it instead.  rescued is True when the
+    ffmpeg audio was used.  An unreadable file gives an empty array: the caller
+    decides what is too short."""
+    y = _soundfile_load(path, sr)
+    got = len(y) / sr if y is not None else 0.0
+    want = _header_seconds(path)
+    short = y is None or (want and got < 0.95 * want - 1.0)
+    if not short:
+        return y, False
+    why = ("couldn't be read" if y is None else
+           f"stopped after {got:.0f} s of {want:.0f} s")
+    log(f"  The mp3 {why} with the normal decoder - trying ffmpeg...")
+    alt = _ffmpeg_load(path, sr, ffmpeg)
+    if alt is not None and len(alt) > (len(y) if y is not None else 0):
+        log(f"  ffmpeg decoded {len(alt) / sr:.0f} s - the file has a damaged spot, "
+            "but the song can be used")
+        return alt, True
+    if alt is None:
+        log("  (ffmpeg isn't available to try: winget install Gyan.FFmpeg)")
+    return (y if y is not None else np.zeros(0, np.float32)), False
+
+
+def clean_copy(path, out_wav, ffmpeg=None):
+    """Rewrite a damaged mp3 as a clean WAV (full rate, stereo) for Demucs.
+    -> out_wav, or None if ffmpeg failed."""
+    if ffmpeg is None:
+        from .sources.audio_extract import find_ffmpeg
+        ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return None
+    flags = 0x08000000 if os.name == "nt" else 0
+    cmd = [ffmpeg, "-v", "error", "-nostdin", "-y", "-err_detect", "ignore_err",
+           "-i", path, "-vn", "-c:a", "pcm_s16le", out_wav]
+    try:
+        subprocess.run(cmd, capture_output=True, creationflags=flags, timeout=600)
+    except Exception:
+        return None
+    return out_wav if os.path.isfile(out_wav) and os.path.getsize(out_wav) > 44 else None
+
+
 def estimate_bpm(y, sr, log):
     import librosa
     tempo, _ = librosa.beat.beat_track(y=y, sr=sr)

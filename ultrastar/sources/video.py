@@ -5,6 +5,7 @@ the user's own karaoke library.  No cookies, logins or restriction bypassing.
     path, info = download(url, "C:/.../.work/dl_1/video", progress=print)
 """
 import re
+import shutil
 import urllib.parse
 
 # names YouTube channels/titles add around the song name
@@ -59,11 +60,58 @@ def artist_title_from_video(title, uploader=""):
     return re.sub(r"\s+", " ", artist).strip(), song
 
 
+class _QuietLogger:
+    """yt-dlp's own messages stay out of the terminal: its errors come back as
+    the exception download() turns into a message for the GUI."""
+    def debug(self, msg):
+        pass
+
+    info = warning = error = debug
+
+
 def _ydl(opts=None):
     import yt_dlp
-    base = {"quiet": True, "no_warnings": True, "noprogress": True}
+    base = {"quiet": True, "no_warnings": True, "noprogress": True,
+            "logger": _QuietLogger()}
     base.update(opts or {})
     return yt_dlp.YoutubeDL(base)
+
+
+def ytdlp_version():
+    try:
+        from yt_dlp.version import __version__
+        return __version__
+    except Exception:
+        return "?"
+
+
+def is_forbidden(err):
+    return "403" in str(err) and "forbidden" in str(err).lower()
+
+
+def explain_error(err):
+    """A yt-dlp failure as a message that says what to do.  The first line is
+    short: the Downloads tab shows it in the song's row."""
+    text = str(err).strip()
+    if text.startswith("ERROR: "):
+        text = text[len("ERROR: "):]
+    if not is_forbidden(err):
+        return f"Download failed: {text}"
+    lines = ["YouTube refused the download (HTTP 403 Forbidden) - update yt-dlp and try again",
+             f"  yt-dlp {ytdlp_version()} is installed.  YouTube changes often and an "
+             "out-of-date yt-dlp is the usual cause.",
+             "  Update it: run Install.bat again, or in the app's venv: "
+             'pip install -U "yt-dlp[default]"']
+    if not shutil.which("deno"):
+        lines.append("  yt-dlp also needs Deno to read YouTube's pages: "
+                     "winget install DenoLand.Deno  (then restart the app)")
+    lines.append("  If it still fails, wait a while or choose another video for the song.")
+    lines.append(f"  (yt-dlp said: {text})")
+    return "\n".join(lines)
+
+
+class DownloadFailed(RuntimeError):
+    """A download yt-dlp couldn't do; the message says what to do about it."""
 
 
 def list_entries(url, playlist=False):
@@ -123,11 +171,27 @@ def download(url, stem, progress=lambda msg: None, ffmpeg=None, fmt=FORMAT):
             "retries": 3, "fragment_retries": 3, "overwrites": True}
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg
-    with _ydl(opts) as y:
-        info = y.extract_info(single_video_url(url), download=True)
-        path = info.get("filepath") or (info.get("requested_downloads") or [{}])[0].get("filepath")
-        if not path:
-            path = y.prepare_filename(info)
+    from yt_dlp.utils import DownloadError
+    for attempt in (1, 2):
+        try:
+            with _ydl(opts) as y:
+                info = y.extract_info(single_video_url(url), download=True)
+                path = info.get("filepath") or \
+                    (info.get("requested_downloads") or [{}])[0].get("filepath")
+                if not path:
+                    path = y.prepare_filename(info)
+            break
+        except DownloadError as e:
+            if attempt == 1 and is_forbidden(e):
+                # a stale player cache is a common cause: clear it, try once more
+                progress("YouTube refused the download (403) - retrying")
+                try:
+                    with _ydl() as y:
+                        y.cache.remove()
+                except Exception:
+                    pass
+                continue
+            raise DownloadFailed(explain_error(e)) from None
     vcodec = info.get("vcodec") or ""
     for f in info.get("requested_formats") or []:
         if f.get("vcodec") not in (None, "none"):

@@ -459,6 +459,7 @@ class ChartEditor:
         """(Re)write the lyrics panel; called after every edit."""
         t = self.lyr
         p = self.theme.palette()
+        anchor, top = self._lyric_top()
         t.config(state="normal")
         t.delete("1.0", "end")
         self._lyr_line_of = {}
@@ -473,8 +474,33 @@ class ChartEditor:
         t.tag_configure("sel", underline=True)
         t.tag_raise("sel")
         t.config(state="disabled")
+        self._restore_lyric_top(anchor, top)
         self._lyr_now = None
         self.paint_lyrics(self.position(), force=True)
+
+    def _lyric_top(self):
+        """Where the lyrics panel is scrolled to: the note shown at its top
+        left (or None) and the scroll fraction, so a re-fill can keep it."""
+        t = self.lyr
+        frac = t.yview()[0]
+        try:
+            idx = t.index("@0,0")
+        except self.tk.TclError:
+            return None, frac
+        for tag in t.tag_names(idx):
+            if tag.startswith("n") and tag[1:].isdigit():
+                return int(tag[1:]), frac
+        return None, frac
+
+    def _restore_lyric_top(self, anchor, frac):
+        """Scroll the re-filled panel back to where it was, so an edit made
+        after clicking a lyric doesn't jump the panel back to the top."""
+        t = self.lyr
+        rng = t.tag_ranges(f"n{anchor}") if anchor is not None else ()
+        if rng:
+            t.yview(rng[0])
+        else:
+            t.yview_moveto(frac)
 
     def note_at(self, t):
         """The note being sung at t seconds (else the last one started), or None."""

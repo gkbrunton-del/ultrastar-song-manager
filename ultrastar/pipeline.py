@@ -19,7 +19,8 @@ import numpy as np
 
 from .align import (active_frac, align_lyrics, assign_lines, drop_collapsed, find_asr_holes,
                     splice_heard)
-from .audio import activity_mask, estimate_bpm, frame_rms, separate_vocals
+from .audio import (activity_mask, clean_copy, estimate_bpm, frame_rms, load_audio,
+                    separate_vocals)
 from .chart import mark_freestyle, mark_golden, tidy_lines, write_txt
 from .core import LANGS, SR
 from .fill import (choose_vocable, filler_words, find_wordless_singing, fold_filler_pitches,
@@ -398,7 +399,7 @@ def generate(opts, log=print):
 
     log(f"Loading {opts.mp3}")
     early = start_year_genre(meta, opts)
-    mix, _ = librosa.load(opts.mp3, sr=SR, mono=True)
+    mix, rescued = load_audio(opts.mp3, SR, log)
     check_decode(opts.mp3, len(mix) / SR, log)
     vocals = mix
     work_root = os.path.join(opts.out_dir, ".work")    # Demucs scratch files
@@ -406,13 +407,16 @@ def generate(opts, log=print):
     tmp = tempfile.mkdtemp(prefix="usmaker_", dir=work_root)
     try:
         isolated = False
+        demucs_src = opts.mp3
+        if rescued and opts.use_demucs:     # give Demucs the repaired audio too
+            demucs_src = clean_copy(opts.mp3, os.path.join(tmp, "repaired.wav")) or opts.mp3
         if opts.use_demucs:
             cached = vocals_cache_path(opts.mp3, opts.out_dir)
             if os.path.isfile(cached):
                 log(f"Using separated vocals from an earlier run ({os.path.basename(cached)})")
                 vp = cached
             else:
-                vp = separate_vocals(opts.mp3, tmp, log)
+                vp = separate_vocals(demucs_src, tmp, log)
                 if vp:
                     save_vocals_cache(vp, cached, log)
             if vp:

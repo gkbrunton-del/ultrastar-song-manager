@@ -369,3 +369,42 @@ def test_arrows_move_through_lines_not_a_forgotten_selection(ed):
     assert ed.doc.by_id(n["id"])["beat"] == 1
     ed.win.event_generate("<Escape>")
     assert ed.sel == set()
+
+
+def test_lyrics_panel_keeps_its_scroll_position_after_an_edit(tmp_path, root):
+    # Many lines, so the panel scrolls; click a lyric far down, edit it, and the
+    # panel must stay where it was instead of jumping back to the top.
+    lines = ["#TITLE:T", "#ARTIST:A", "#BPM:300", "#GAP:1000"]
+    for k in range(60):
+        b = k * 20
+        if k:
+            lines.append(f"- {b - 2}")
+        lines += [f": {b} 6 10 Li", f": {b + 8} 6 12 ne{k}"]
+    lines.append("E")
+    p = tmp_path / "long.txt"
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    e = preview.ChartEditor(root, str(p))
+    try:
+        e.win.deiconify()
+        root.update()
+        target = e.doc.notes[81]                       # "ne40", line 41
+        e.lyr.see(e.lyr.tag_ranges(f"n{target['id']}")[0])
+        root.update()
+        before = e.lyr.yview()[0]
+        top_before = e.lyr.index("@0,0")
+        assert before > 0.3                            # really scrolled down
+        x, y, _w, h = e.lyr.bbox(e.lyr.tag_ranges(f"n{target['id']}")[0])
+        e._lyric_click(type("Ev", (), {"x": x + 1, "y": y + h // 2})())
+        assert e.sel == {target["id"]}
+        e.v_word.set(True)                             # "ne40" starts a new word
+        e.commit_panel()
+        root.update()
+        assert e.lyr.get("41.0", "41.end") == "Li ne40"
+        assert e.lyr.yview()[0] == pytest.approx(before, abs=0.02)
+        assert e.lyr.index("@0,0").split(".")[0] == top_before.split(".")[0]
+        rng = e.lyr.tag_ranges("sel")                  # still underlined
+        assert rng and e.lyr.get(rng[0], rng[1]) == " ne40"
+    finally:
+        if e.alive:
+            e.win.destroy()
+            root.update()

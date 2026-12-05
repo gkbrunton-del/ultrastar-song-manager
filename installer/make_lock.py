@@ -25,7 +25,8 @@ HEAD = """\
 """
 TAIL = """
 # not pinned: YouTube changes often, so the newest yt-dlp is always installed
-yt-dlp
+# ([default] adds yt-dlp-ejs, the JavaScript YouTube needs, run by Deno)
+yt-dlp[default]
 # ffmpeg for downloads when there is no system ffmpeg
 imageio-ffmpeg
 """
