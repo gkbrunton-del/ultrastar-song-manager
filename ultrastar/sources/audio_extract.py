@@ -81,3 +81,73 @@ def silent_video(video, out, vcodec="", ffmpeg=None):
             pass
     _run(silent_video_cmd(ffmpeg, video, out, copy=False))
     return out
+
+
+def find_ffprobe(ffmpeg=None):
+    """-> path of ffprobe (on PATH or beside ffmpeg), or None."""
+    p = shutil.which("ffprobe")
+    if p:
+        return p
+    ffmpeg = ffmpeg or find_ffmpeg()
+    if ffmpeg:
+        name = "ffprobe.exe" if ffmpeg.lower().endswith(".exe") else "ffprobe"
+        beside = os.path.join(os.path.dirname(ffmpeg), name)
+        if os.path.isfile(beside):
+            return beside
+    return None
+
+
+def parse_ffmpeg_info(text):
+    """(height, seconds) from what 'ffmpeg -i <file>' prints (None when absent)."""
+    import re
+    h = m = None
+    v = re.search(r"Stream #.*?Video:.*?(\d{2,5})x(\d{2,5})", text)
+    if v:
+        h = int(v.group(2))
+    d = re.search(r"Duration:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)", text)
+    if d:
+        m = int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3))
+    return h, m
+
+
+def probe_video(path, ffmpeg=None):
+    """(height in pixels, length in seconds) of a local video, None for what
+    can't be told: ffprobe, else what ffmpeg -i prints, else OpenCV."""
+    import json
+    flags = 0x08000000 if os.name == "nt" else 0
+    probe = find_ffprobe(ffmpeg)
+    if probe:
+        try:
+            r = subprocess.run([probe, "-v", "error", "-select_streams", "v:0",
+                                "-show_entries", "stream=height:format=duration", "-of", "json",
+                                path], capture_output=True, text=True, errors="replace",
+                               creationflags=flags, timeout=60)
+            data = json.loads(r.stdout or "{}")
+            streams = data.get("streams") or [{}]
+            h = streams[0].get("height")
+            dur = (data.get("format") or {}).get("duration")
+            if h:
+                return int(h), float(dur) if dur else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    ffmpeg = ffmpeg or find_ffmpeg()
+    if ffmpeg:
+        try:
+            r = subprocess.run([ffmpeg, "-hide_banner", "-i", path], capture_output=True,
+                               text=True, errors="replace", creationflags=flags, timeout=60)
+            h, dur = parse_ffmpeg_info(r.stderr or "")
+            if h:
+                return h, dur
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        import cv2
+        cap = cv2.VideoCapture(path)
+        try:
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            fps, frames = cap.get(cv2.CAP_PROP_FPS), cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        finally:
+            cap.release()
+        return (h or None), (frames / fps if fps and frames else None)
+    except Exception:
+        return None, None

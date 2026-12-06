@@ -197,6 +197,9 @@ def process_item(item, log=print):
         for p in (mp3, mp4, jpg):
             if p:
                 shutil.move(p, os.path.join(final, os.path.basename(p)))
+        if mp4:
+            from .videocheck import remember_source
+            remember_source(final, url, info)       # Find Better Video scores it later
     finally:
         shutil.rmtree(work, ignore_errors=True)
     log(f"Wrote {final}")
@@ -285,6 +288,9 @@ def repair_item(item, log=print):
             if e.chart:
                 lib.set_header_tag(e.chart, "MP3" if kind == "mp3" else "VIDEO",
                                    os.path.basename(dst))
+        if "video" in new:
+            from .videocheck import remember_source
+            remember_source(folder, url, info)      # Find Better Video scores it later
         if e.chart and "video" in new and gap is not None:
             lib.set_header_tag(e.chart, "VIDEOGAP", f"{gap:g}")
     finally:

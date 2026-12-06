@@ -155,6 +155,16 @@ def list_entries(url, playlist=False):
     return out
 
 
+def max_height(url):
+    """Tallest picture (pixels) the video offers, from yt-dlp's format list
+    (nothing downloaded); 0 when it can't tell."""
+    with _ydl({"skip_download": True, "noplaylist": True}) as y:
+        info = y.extract_info(single_video_url(url), download=False)
+    hs = [f.get("height") or 0 for f in (info or {}).get("formats") or []
+          if (f.get("vcodec") or "none") != "none"]
+    return int(max(hs + [(info or {}).get("height") or 0]))
+
+
 # H.264 in mp4 up to 1080p plays everywhere (and in OpenCV); else the best there is
 FORMAT = ("bv*[vcodec^=avc1][height<=1080]+ba/"
           "bv*[ext=mp4][height<=1080]+ba/"

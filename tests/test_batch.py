@@ -166,6 +166,8 @@ def test_repair_of_the_video_only_keeps_the_chart(tmp_path, monkeypatch):
                               "opts": Options(mp3="")}, lambda m: None)
     assert res == str(folder) and calls == ["download", "silent"]
     assert sorted(os.listdir(folder)) == ["A - B.mp3", "A - B.mp4"]
+    from ultrastar import library, videocheck   # Find Better Video scores it later
+    assert videocheck.current_source(library.read_song(str(folder)))["url"] == "u"
 
 
 def test_process_item_passes_year_and_genre_on(tmp_path, monkeypatch):

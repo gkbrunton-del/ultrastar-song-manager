@@ -260,3 +260,23 @@ def test_yt_dlp_messages_stay_out_of_the_terminal():
     pytest.importorskip("yt_dlp")
     with video._ydl() as y:
         assert isinstance(y.params["logger"], video._QuietLogger)
+
+
+def test_max_height_reads_the_format_list(monkeypatch):
+    class FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download):
+            assert not download and url == "https://www.youtube.com/watch?v=a1"
+            return {"formats": [{"height": 2160, "vcodec": "none"},   # audio only
+                                {"height": 720, "vcodec": "avc1"}, {"vcodec": "vp9"},
+                                {"height": 1080, "vcodec": "vp9"}]}
+    monkeypatch.setattr(video, "_ydl", lambda opts=None: FakeYDL(opts or {}))
+    assert video.max_height("https://www.youtube.com/watch?v=a1&list=PL1") == 1080
