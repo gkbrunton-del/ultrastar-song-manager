@@ -40,3 +40,17 @@ def atomic_write(path, data, retries=10):
 def write_text(path, text, encoding="utf-8", errors="strict"):
     """atomic_write for text (newlines written as they are, no CRLF)."""
     atomic_write(path, text.encode(encoding, errors))
+
+
+def keep_original(chart):
+    """The one-off '<chart>.bak' next to a chart: a copy of the very first
+    original, made before the first overwrite and never replaced.  Nothing to
+    do without a chart or when the .bak is there.  -> the .bak path or None."""
+    if not chart or not os.path.isfile(chart):
+        return None
+    bak = chart + ".bak"
+    if os.path.exists(bak):
+        return None
+    with open(chart, "rb") as f:
+        atomic_write(bak, f.read())
+    return bak

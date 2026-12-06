@@ -7,6 +7,7 @@ import os
 import shutil
 
 from . import library
+from .fileio import keep_original
 from .filterexpr import Filter, help_text
 from .table import Column, Table
 
@@ -368,12 +369,18 @@ class InventoryTab:
     def refresh_folder(self, old, new=None):
         """Re-read one song folder (after a rename, cover, delete)."""
         new = new or old
-        self.all_rows = [r for r in self.all_rows if r["id"] != old]
-        if os.path.isdir(new):
-            self.all_rows.append(to_row(library.read_song(new)))
-        self.refilter()
-        if os.path.isdir(new):
-            self.table.select(new)
+
+        def read(report):          # opens the chart and the mp3's tags: off the Tk thread
+            return library.read_song(new) if os.path.isdir(new) else None
+
+        def done(entry):
+            self.all_rows = [r for r in self.all_rows if r["id"] not in (old, new)]
+            if entry is not None:
+                self.all_rows.append(to_row(entry))
+            self.refilter()
+            if entry is not None:
+                self.table.select(new)
+        self.app.run_bg(read, done)
 
     def _show_clear(self):
         """The X button shows only while there is something to clear."""
@@ -531,11 +538,10 @@ class InventoryTab:
         if not messagebox.askyesno("Generate UltraStar File", msg, icon="warning",
                                    default="no", parent=self.root):
             return
-        if e.chart:
-            bak = e.chart + ".bak"
-            if not os.path.exists(bak):
-                shutil.copyfile(e.chart, bak)
-        self.app.generate(e)
+        self.app.run_bg(lambda report: keep_original(e.chart),
+                        lambda _bak: self.app.generate(e),
+                        lambda err: self.status.config(
+                            text=f"Not queued: couldn't copy the chart ({err})"))
 
     def rename(self):
         from tkinter import messagebox
@@ -560,13 +566,18 @@ class InventoryTab:
                 default="no", parent=self.root):
             return
         problems = []
-        try:
-            dst = library.rename_song(e.folder, artist, title, problems)
-        except Exception as err:
+
+        def done(dst):
+            self.status.config(text=f"Renamed to {new}" +
+                               (f" ({problems[0]})" if problems else ""))
+            self.refresh_folder(e.folder, dst)
+
+        def failed(err):
+            self.status.config(text="")
             messagebox.showerror("Rename Song", f"Couldn't rename: {err}", parent=self.root)
-            return
-        self.status.config(text=f"Renamed to {new}" + (f" ({problems[0]})" if problems else ""))
-        self.refresh_folder(e.folder, dst)
+        self.status.config(text=f"Renaming {e.name}...")
+        self.app.run_bg(lambda report: library.rename_song(e.folder, artist, title, problems),
+                        done, failed)
 
     def backups(self):
         e = self.entry()
@@ -612,13 +623,16 @@ class InventoryTab:
         permanent = self.confirm_no_bin("Delete Song", [e.folder])
         if permanent is None:
             return
-        try:
-            trash(e.folder, permanent)
-        except Exception as err:
+        def done(_):
+            self.status.config(text=f"{e.name} " + ("deleted" if permanent else
+                                                    "moved to the Recycle Bin"))
+            self.refresh_folder(e.folder)
+
+        def failed(err):
+            self.status.config(text="")
             messagebox.showerror("Delete Song", str(err), parent=self.root)
-            return
-        self.status.config(text=f"{e.name} moved to the Recycle Bin")
-        self.refresh_folder(e.folder)
+        self.status.config(text=f"Deleting {e.name}...")
+        self.app.run_bg(lambda report: trash(e.folder, permanent), done, failed)
 
     def replace_video(self):
         """Pick another YouTube video for the song (a found one or a pasted
@@ -738,28 +752,14 @@ class InventoryTab:
 
     def generate_checked(self):
         """Generate charts for the ticked songs, one after another, with the
-        UltraStar Generator tab's settings."""
+        UltraStar Generator tab's settings.  The disk work (a blank-mp3 check
+        per song, the one-off <chart>.bak copies) runs off the Tk thread; the
+        songs join the queue when it is done."""
         from tkinter import messagebox
 
         from .health import looks_blank
         todo = [e for e in self._free(self.checked(), "Generate")
                 if e.mp3 and "mp3" not in library.issue_kinds(e.issue)]
-        # a blank (damaged) mp3 would only stop its run: leave it out, for Repair
-        blank = [e for e in todo if looks_blank(e.mp3)]
-        for e in blank:
-            library.set_issue(e.folder, library.disk_damage_issue(
-                ["mp3"] + [k for k in library.issue_kinds(e.issue) if k != "mp3"]))
-        if blank:
-            todo = [e for e in todo if e not in blank]
-            self.rescan(quiet=True)
-            messagebox.showwarning(
-                "Generate UltraStar Files",
-                f"{len(blank)} of the ticked songs have a damaged mp3 (most of the file is "
-                "blank on disk) and were left out:\n\n"
-                + "\n".join(e.name for e in blank[:10])
-                + (f"\n... and {len(blank) - 10} more" if len(blank) > 10 else "")
-                + "\n\nShow 'Needs repair' and Repair them to download the music again "
-                "(Health Check finds every damaged file in the library).", parent=self.root)
         if not todo:
             self.status.config(text="None of the ticked songs has music to generate from.")
             return
@@ -773,12 +773,47 @@ class InventoryTab:
         if not messagebox.askyesno("Generate UltraStar Files", msg, icon="warning",
                                    default="no", parent=self.root):
             return
-        queued = 0
-        for e in todo:
-            if e.chart and not os.path.exists(e.chart + ".bak"):
-                shutil.copyfile(e.chart, e.chart + ".bak")
-            queued += self.app.generate(e) is not False
-        self.status.config(text=f"Added {queued} song(s) to the UltraStar Generator queue")
+
+        def work(report):
+            ok, blank, failed = [], [], []
+            for i, e in enumerate(todo, 1):
+                report(f"Checking the music: {i} of {len(todo)} {e.name}")
+                # a blank (damaged) mp3 would only stop its run: leave it out, for Repair
+                if looks_blank(e.mp3):
+                    blank.append(e)
+                    continue
+                try:
+                    keep_original(e.chart)
+                except OSError as err:
+                    failed.append(f"{e.name}: couldn't copy the chart ({err})")
+                    continue
+                ok.append(e)
+            return ok, blank, failed
+
+        def done(got):
+            ok, blank, failed = got
+            for e in blank:
+                library.set_issue(e.folder, library.disk_damage_issue(
+                    ["mp3"] + [k for k in library.issue_kinds(e.issue) if k != "mp3"]))
+            queued = sum(self.app.generate(e) is not False for e in ok)
+            self.status.config(text=f"Added {queued} song(s) to the UltraStar Generator queue")
+            if blank:
+                self.rescan(quiet=True)
+                messagebox.showwarning(
+                    "Generate UltraStar Files",
+                    f"{len(blank)} of the ticked songs have a damaged mp3 (most of the file "
+                    "is blank on disk) and were left out:\n\n"
+                    + "\n".join(e.name for e in blank[:10])
+                    + (f"\n... and {len(blank) - 10} more" if len(blank) > 10 else "")
+                    + "\n\nShow 'Needs repair' and Repair them to download the music again "
+                    "(Health Check finds every damaged file in the library).", parent=self.root)
+            if failed:
+                messagebox.showerror("Generate UltraStar Files", "Left out:\n\n"
+                                     + "\n".join(failed[:12]), parent=self.root)
+
+        self.app.run_bg(work, done,
+                        lambda err: self.status.config(text=f"Generate failed: {err}"),
+                        progress=lambda t: self.status.config(text=t))
 
     def generation_finished(self, kind):
         """Called by the Generator tab when a run ends ("done", "error", "stopped")."""
@@ -846,20 +881,33 @@ class InventoryTab:
         permanent = self.confirm_no_bin("Delete Songs", [e.folder for e in todo])
         if permanent is None:
             return
-        failed = []
-        for e in todo:
-            try:
-                trash(e.folder, permanent)
-            except Exception as err:
-                failed.append(f"{e.name}: {err}")
-        self.table.checked -= {e.folder for e in todo if not os.path.exists(e.folder)}
-        self.status.config(text=f"Moved {len(todo) - len(failed)} song(s) to the Recycle Bin" +
-                           (f"; {len(failed)} failed" if failed else "") +
-                           (f"; {self._left_out} queued song(s) left out"
-                            if getattr(self, "_left_out", 0) else ""))
-        if failed:
-            messagebox.showerror("Delete Songs", "\n".join(failed), parent=self.root)
-        self.rescan(quiet=True)
+        left_out = getattr(self, "_left_out", 0)
+
+        def work(report):
+            failed, gone = [], set()
+            for i, e in enumerate(todo, 1):
+                report(f"Deleting {i} of {len(todo)}: {e.name}")
+                try:
+                    trash(e.folder, permanent)
+                except Exception as err:      # noqa: BLE001 - listed at the end
+                    failed.append(f"{e.name}: {err}")
+                if not os.path.exists(e.folder):
+                    gone.add(e.folder)
+            return failed, gone
+
+        def done(got):
+            failed, gone = got
+            self.table.checked -= gone
+            self.status.config(text=f"{'Deleted' if permanent else 'Moved'} "
+                               f"{len(todo) - len(failed)} song(s)"
+                               + ("" if permanent else " to the Recycle Bin") +
+                               (f"; {len(failed)} failed" if failed else "") +
+                               (f"; {left_out} queued song(s) left out" if left_out else ""))
+            if failed:
+                messagebox.showerror("Delete Songs", "\n".join(failed[:20]), parent=self.root)
+            self.rescan(quiet=True)
+        self.app.run_bg(work, done, lambda err: self.status.config(text=f"Delete failed: {err}"),
+                        progress=lambda t: self.status.config(text=t))
 
     def find_missing_covers(self):
         from tkinter import messagebox
@@ -1229,16 +1277,53 @@ class CoverDialog:
 
 
 def open_chart(app, chart, status=None):
-    """Open a chart in the Chart Editor (the Generator tab's way when there is one)."""
+    """Open a chart in the Chart Editor (the Generator tab's way when there is
+    one).  -> the editor (ChartEditor) when it opened, else None."""
     try:
         if hasattr(app, "chart_editor"):
-            app.chart_editor(chart)
-        else:
-            from .preview import show_editor
-            show_editor(chart, master=app.root)
+            return app.chart_editor(chart)
+        from .preview import show_editor
+        return show_editor(chart, master=app.root)
     except Exception as err:
         if status is not None:
             status.config(text=f"Couldn't open it: {err}")
+        return None
+
+
+VIEW_PREFIX = "usm_backup_"
+
+
+def backup_view_copy(backup, chart, mp3, now=None):
+    """A backup put in a new temp folder to look at in the editor, with #MP3
+    (and #AUDIO) naming the song's own mp3 by its full path.  Earlier such
+    folders more than a day old are removed.  -> (folder, chart copy path)."""
+    import tempfile
+    import time
+    base = tempfile.gettempdir()
+    now = time.time() if now is None else now
+    try:
+        for fn in os.listdir(base):
+            p = os.path.join(base, fn)
+            if fn.startswith(VIEW_PREFIX) and now - os.path.getmtime(p) > 86400:
+                shutil.rmtree(p, ignore_errors=True)
+    except OSError:
+        pass
+    d = tempfile.mkdtemp(prefix=VIEW_PREFIX)
+    tmp = os.path.join(d, os.path.basename(chart))
+    shutil.copyfile(backup, tmp)
+    if mp3:
+        full = os.path.abspath(mp3)
+
+        def change(tags):
+            tags["MP3"] = full
+            if tags.get("AUDIO"):
+                tags["AUDIO"] = full
+            return tags
+        data = library._header_changed(tmp, change)
+        if data is not None:
+            with open(tmp, "wb") as f:
+                f.write(data)
+    return d, tmp
 
 
 class BackupDialog:
@@ -1308,25 +1393,27 @@ class BackupDialog:
         self.restore_btn.state(["!disabled"] if it and not self.busy else ["disabled"])
 
     def view(self):
-        """Opens a copy in a temporary folder (with the song's audio), so a
-        save in the editor can't overwrite the backup or the real chart."""
-        import tempfile
+        """Opens a copy in a temporary folder, so a save in the editor can't
+        overwrite the backup or the real chart.  Its #MP3 points at the song's
+        own mp3 (full path: nothing big is copied), and the folder is removed
+        when the editor closes (or, failing that, on a later view)."""
         it = self.chosen()
         if not it:
             return
-        d = tempfile.mkdtemp(prefix="usm_backup_")
-        tmp = os.path.join(d, os.path.basename(self.e.chart))
-        shutil.copyfile(it["file"], tmp)
-        if self.e.mp3:
-            dst = os.path.join(d, os.path.basename(self.e.mp3))
-            try:
-                os.link(self.e.mp3, dst)
-            except OSError:
-                try:
-                    shutil.copyfile(self.e.mp3, dst)
-                except OSError:
-                    pass
-        open_chart(self.app, tmp, self.status)
+        try:
+            d, tmp = backup_view_copy(it["file"], self.e.chart, self.e.mp3)
+        except OSError as err:
+            self.status.config(text=f"Couldn't open it: {err}")
+            return
+        w = open_chart(self.app, tmp, self.status)
+        win = getattr(w, "win", None)
+        if win is None:
+            return
+
+        def gone(event):
+            if event.widget is win:
+                shutil.rmtree(d, ignore_errors=True)
+        win.bind("<Destroy>", gone, add="+")
 
     def restore(self):
         from tkinter import messagebox

@@ -769,3 +769,98 @@ def test_delete_on_a_drive_without_recycle_bin_asks_again(tmp_path, root, monkey
         if trashed:
             break
     assert trashed == [(str(d), True)]
+
+
+# ---- no disk work on the Tk thread (desk check v1.1.0: F2, F3, F4) ----------
+def _deferred_app(root, tmp_path):
+    jobs = []
+
+    def run_bg(fn, done, failed=None, progress=None):  # run when the test says so
+        def go():
+            try:
+                done(fn(progress or (lambda t: None)))
+            except Exception as e:                     # noqa: BLE001
+                (failed or (lambda err: None))(e)
+        jobs.append(go)
+    return make_app(root, tmp_path, run_bg=run_bg), jobs
+
+
+def test_batch_generate_checks_and_copies_off_the_tk_thread(tmp_path, root, monkeypatch):
+    from tkinter import messagebox, ttk
+
+    from ultrastar import health
+    a, b = song(tmp_path, "A - One"), song(tmp_path, "B - Two")
+    app, jobs = _deferred_app(root, tmp_path)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    while jobs:
+        jobs.pop(0)()
+    inv.table.checked = {str(a), str(b)}
+    looked = []
+    monkeypatch.setattr(health, "looks_blank", lambda p: looked.append(p) or "B - Two" in p)
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    warned = []
+    monkeypatch.setattr(messagebox, "showwarning", lambda *a, **k: warned.append(a))
+    inv.generate_checked()
+    # asked, but nothing read or copied yet: that is the background job
+    assert looked == [] and app.generated == [] and not (a / "A - One.txt.bak").exists()
+    jobs.pop(0)()
+    assert [e.name for e in app.generated] == ["A - One"] and (a / "A - One.txt.bak").exists()
+    assert len(looked) == 2 and warned
+    assert library.issue_kinds(library.issue_of(str(b))) == ["mp3"]
+
+
+def test_rename_delete_and_refresh_run_in_the_background(tmp_path, root, monkeypatch):
+    from tkinter import messagebox, ttk
+    d = song(tmp_path, "A - One")
+    app, jobs = _deferred_app(root, tmp_path)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    while jobs:
+        jobs.pop(0)()
+    inv.table.select(str(d))
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(inventory_tab, "ask_artist_title", lambda *a: ("A", "Two"))
+    inv.rename()
+    assert d.exists() and "Renaming" in inv.status.cget("text")
+    jobs.pop(0)()                                   # the rename itself
+    assert not d.exists() and (tmp_path / "A - Two").is_dir()
+    read = []
+    real = library.read_song
+    monkeypatch.setattr(library, "read_song", lambda *a, **k: read.append(a) or real(*a, **k))
+    assert read == []                               # the folder is re-read later...
+    jobs.pop(0)()                                   # ...in the background
+    assert read and [r["title"] for r in inv.table.rows] == ["Two"]
+    trashed = []
+    monkeypatch.setattr(library, "send_to_trash", trashed.append)
+    inv.table.select(str(tmp_path / "A - Two"))
+    inv.delete()
+    assert trashed == []
+    jobs.pop(0)()
+    assert trashed == [str(tmp_path / "A - Two")]
+
+
+def test_viewing_a_backup_points_at_the_real_mp3_and_tidies_up(tmp_path):
+    """Backups > Open in Editor used to copy the whole mp3 to %TEMP%."""
+    import shutil
+    d = song(tmp_path, "A - One")
+    chart = d / "A - One.txt"
+    bak = tmp_path / "copy.bak"
+    shutil.copyfile(chart, bak)
+    mp3 = d / "A - One.mp3"
+    folder, tmp = inventory_tab.backup_view_copy(str(bak), str(chart), str(mp3))
+    try:
+        assert os.listdir(folder) == ["A - One.txt"]           # no mp3 copy
+        from ultrastar.chartdoc import ChartDoc
+        assert os.path.samefile(ChartDoc(tmp).song()["mp3"], mp3)
+        # a later view removes view folders older than a day
+        old = os.path.getmtime(folder)
+        f2, _ = inventory_tab.backup_view_copy(str(bak), str(chart), str(mp3), now=old + 90000)
+        assert not os.path.exists(folder) and os.path.isdir(f2)
+        shutil.rmtree(f2)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)

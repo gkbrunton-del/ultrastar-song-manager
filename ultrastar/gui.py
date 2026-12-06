@@ -300,7 +300,7 @@ def build_editor(parent, root, app):
 
     def open_preview(chart, ref=None):
         try:
-            show_editor(chart, ref, master=root)
+            return show_editor(chart, ref, master=root)
         except Exception as e:
             import traceback
             log(f"UltraStar File Editor failed: {e}")
@@ -335,21 +335,45 @@ def build_editor(parent, root, app):
         chart, _ref = editor_target()
         if not chart:
             return update_editor_btn()
-        try:
-            show_song_preview(chart, master=root)
-        except Exception as e:
-            import traceback
-            log(f"Preview Song failed: {e}")
-            log(traceback.format_exc())
+        _song_preview(chart)
+
+    # Whether the chart exists is looked up on a worker thread (expected_chart
+    # may read the mp3's tags, and isfile can hang on a slow drive); poll()
+    # shows the answer.  Only one lookup runs at a time.
+    chart_check = {"fields": None, "ok": False, "running": False, "again": False}
+
+    def _fields():
+        return tuple(v[k].get() for k in ("out", "mp3", "artist", "title"))
 
     def update_editor_btn(*_):
         """Grey out the editor button until the chart exists where a run with
         the current Song/Artist/Title/Output folder writes it."""
-        chart, ref = editor_target()
+        import threading
+        if chart_check["running"]:
+            chart_check["again"] = True
+            show_editor_btn()
+            return
+        fields = _fields()
+        chart_check["running"], chart_check["again"] = True, False
+
+        def body():
+            try:
+                chart = expected_chart(*fields)
+                ok = bool(chart) and os.path.isfile(chart)
+            except Exception:                    # noqa: BLE001 - just greyed out
+                ok = False
+            chart_check["fields"], chart_check["ok"] = fields, ok
+            chart_check["running"] = False
+        threading.Thread(target=body, daemon=True).start()
+        show_editor_btn()
+
+    def show_editor_btn():
+        """No disk: the last lookup's answer, if it was for these fields."""
         if job.running():
             return
+        ok = chart_check["ok"] and chart_check["fields"] == _fields()
         for b in (edit_btn, play_btn):
-            b.state(["!disabled"] if chart else ["disabled"])
+            b.state(["!disabled"] if ok else ["disabled"])
 
     def options():
         """Options from the fields and settings.  Raises ValueError for a bad BPM."""
@@ -628,8 +652,10 @@ def build_editor(parent, root, app):
 
     def poll():
         ticks["n"] += 1
-        if ticks["n"] % 8 == 0:               # ~1 s: the file may appear or vanish
-            update_editor_btn()
+        if ticks["n"] % 8 == 0 or chart_check["again"]:   # ~1 s: the file may come or go
+            if not chart_check["running"]:
+                update_editor_btn()
+        show_editor_btn()
         for kind, text in job.poll():
             if kind == "log":
                 log(text)

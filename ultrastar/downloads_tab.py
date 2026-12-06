@@ -185,8 +185,9 @@ class DownloadsTab:
         self.clear_btn.state(["!disabled"] if any(
             i["state"] in FINISHED for i in self.items) else ["disabled"])
         self.add_btn.state(["disabled"] if self.adding else ["!disabled"])
-        self.genq_btn.state(["!disabled"] if any(self.song_entry(i) for i in sel
-                                                 if i["state"] in FINISHED)
+        # no disk here (this runs on every selection change): whether the
+        # song still has its music is checked when the button is pressed
+        self.genq_btn.state(["!disabled"] if any(i["state"] in FINISHED for i in sel)
                             else ["disabled"])
 
     def song_entry(self, it):
@@ -201,17 +202,31 @@ class DownloadsTab:
         return e if e.mp3 else None
 
     def add_to_generator(self):
-        """Generate the selected finished songs (again) on the Generator tab."""
-        n = 0
-        for it in self.selected():
-            e = self.song_entry(it) if it["state"] in FINISHED else None
-            if e is None:
-                continue
-            if e.chart and not os.path.exists(e.chart + ".bak"):
-                shutil.copyfile(e.chart, e.chart + ".bak")
-            n += bool(self.app.generate(e, show=False))
-        self.status.config(text=f"Added {n} song(s) to the UltraStar Generator queue"
-                           if n else "Select finished songs to generate them.")
+        """Generate the selected finished songs (again) on the Generator tab.
+        Reading the song folders and the one-off .bak copies run off the Tk
+        thread (app.run_bg)."""
+        from .fileio import keep_original
+        items = [it for it in self.selected() if it["state"] in FINISHED]
+
+        def work(report):
+            got = []
+            for it in items:
+                e = self.song_entry(it)
+                if e is not None:
+                    keep_original(e.chart)
+                    got.append(e)
+            return got
+
+        def done(entries):
+            n = sum(bool(self.app.generate(e, show=False)) for e in entries)
+            self.status.config(text=f"Added {n} song(s) to the UltraStar Generator queue"
+                               if n else "None of the selected songs has its music in the "
+                               "library.")
+        if not items:
+            self.status.config(text="Select finished songs to generate them.")
+            return
+        self.app.run_bg(work, done, lambda err: self.status.config(
+            text=f"Couldn't add them: {err}"))
 
     def when_enabled(self, btn, fn):
         """A key that does what a button does, only when the button would."""

@@ -144,3 +144,38 @@ def test_closing_the_preview_lets_go_of_the_mp3(tmp_path):
         assert calls == ["stop", "unload"]
     finally:
         root.destroy()
+
+
+def test_video_frames_are_decoded_off_the_tk_thread():
+    """A slow drive must not hold up the 30 ms tick: at() answers at once with
+    the newest frame decoded so far (F8)."""
+    import threading
+    import time
+    gate = threading.Event()
+
+    class SlowSource:
+        fps, length, pos = 25.0, 10.0, -1.0
+
+        def __init__(self, path):
+            self.closed = False
+
+        def at(self, t):
+            gate.wait(5)
+            self.pos = t
+            return f"frame@{t}"
+
+        def close(self):
+            self.closed = True
+    r = player.VideoReader("x.mp4", source=SlowSource)
+    t0 = time.monotonic()
+    assert r.at(1.0) is None and time.monotonic() - t0 < 0.5
+    assert r.at(-1) is None and r.at(99) is None             # before / long after the video
+    gate.set()
+    for _ in range(100):
+        if r.frame is not None:
+            break
+        time.sleep(0.02)
+    assert r.at(1.04) == "frame@1.0" and r.pos == 1.0
+    r.close()
+    r._thread.join(2)
+    assert r.src.closed

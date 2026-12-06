@@ -435,8 +435,17 @@ class SearchTab:
 
     # ------------------------------------------------------ library flags ---
     def refresh_library(self, top=False):
-        """Re-read the library and the Downloads queue; re-flag every row."""
-        self.index = LibraryIndex.from_folder(self.app.library())
+        """Re-read the library and the Downloads queue; re-flag every row.
+        Listing the library folder runs off the Tk thread (app.run_bg); the
+        rows are flagged when it is done."""
+        lib = self.app.library()
+        self.app.run_bg(lambda report: LibraryIndex.from_folder(lib),
+                        lambda index: self._flag_rows(index, top),
+                        lambda err: self.status.config(
+                            text=f"Couldn't read the library: {err}"))
+
+    def _flag_rows(self, index, top=False):
+        self.index = index
         queued = getattr(self.app, "queued_songs", lambda: [])()
         qidx = LibraryIndex()
         for artist, title in queued:

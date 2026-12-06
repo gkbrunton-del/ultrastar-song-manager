@@ -622,3 +622,59 @@ def test_generator_tab_shows_every_setting_and_option(tmp_path, monkeypatch,
         out["cut"] = cut
     run_main_window(monkeypatch, check)
     assert out["cut"] == []
+
+
+def test_selecting_finished_downloads_reads_no_song_folders(dl, monkeypatch):
+    """update_buttons runs on every selection change and queue update: it must
+    not open charts or mp3 tags (F1); Add to Generator reads them in run_bg."""
+    from ultrastar import library
+    t = dl.tab
+    d = make_song(dl.lib, "A - One")
+    t.add_repair(library.read_song(str(d)), ["video"])
+    t.items[0]["state"] = "done"
+    t.tree.selection_set(str(t.items[0]["key"]))
+    dl.root.update()
+    reads = []
+    real = library.read_song
+    monkeypatch.setattr(library, "read_song", lambda *a, **k: reads.append(a) or real(*a, **k))
+    t.update_buttons()
+    assert t.genq_btn.instate(["!disabled"]) and reads == []
+    jobs = []
+    t.app.run_bg = lambda fn, done, failed=None, progress=None: jobs.append((fn, done))
+    t.app.generate = lambda entry, show=True: True
+    t.add_to_generator()
+    assert reads == [] and len(jobs) == 1
+    fn, done = jobs[0]
+    done(fn(lambda m: None))
+    assert reads and "Added 1 song" in t.status.cget("text")
+
+
+def test_editor_button_looks_for_the_chart_off_the_tk_thread(
+        tmp_path, monkeypatch, no_display_check):
+    """The Generator tab checks every ~1 s and on each keystroke whether the
+    chart exists; that lookup (mp3 tags, isfile) runs on a worker thread (F5)."""
+    import threading
+    lib = tmp_path / "lib"
+    make_song(lib, "Oasis - Wonderwall")
+    settings.put("library", str(lib))
+    threads = []
+    real = gui.expected_chart
+
+    def spy(*a):
+        threads.append(threading.current_thread() is threading.main_thread())
+        return real(*a)
+    monkeypatch.setattr(gui, "expected_chart", spy)
+    seen = {}
+
+    def check(root, made):
+        app = made["app"]
+        entry = types.SimpleNamespace(mp3=str(lib / "Oasis - Wonderwall" /
+                                              "Oasis - Wonderwall.mp3"),
+                                      artist="Oasis", title="Wonderwall")
+        app.load_in_editor(entry)
+        btn = next(w for w in widgets(root) if w.winfo_class() == "TButton"
+                   and w.cget("text") == "UltraStar File Editor")
+        seen["on"] = pump(root, lambda: btn.instate(["!disabled"]))
+
+    run_main_window(monkeypatch, check)
+    assert seen["on"] and threads and not any(threads)

@@ -108,3 +108,51 @@ def test_worker_can_start_helper_processes():
     msgs = collect(job)
     assert ("done", "14") in msgs, msgs
     assert not any("unavailable" in t for _, t in msgs)
+
+
+def test_poll_and_stop_never_wait_on_the_process(monkeypatch):
+    """poll() and stop() run on the Tk thread: no join(timeout), no blocking
+    queue read, no waiting for taskkill (F7)."""
+    import threading
+    job = worker.Job(f"{__name__}:ok_job")
+    job.start("x")
+    msgs = collect(job)
+    assert ("done", "out/song.txt") in msgs and not job.running()
+    # a process that died without a word is reported over later polls
+    job2 = worker.Job(f"{__name__}:ok_job")
+
+    class Dead:
+        exitcode, pid = 3, 0
+
+        def is_alive(self):
+            return False
+
+        def join(self, timeout=None):
+            assert timeout == 0
+    import queue as _q
+    job2.q, job2.proc = _q.Queue(), Dead()
+    t0 = time.time()
+    assert job2.poll() == [] and time.time() - t0 < 0.2
+    time.sleep(job2.GRACE_S)
+    out = job2.poll()
+    assert out and out[0][0] == "error" and "exit code 3" in out[0][1]
+    # stop() hands taskkill to a thread of its own
+    killed, release = [], threading.Event()
+    monkeypatch.setattr(worker, "kill_tree", lambda pid: (release.wait(5), killed.append(pid)))
+
+    class Alive(Dead):
+        pid = 4242
+
+        def is_alive(self):
+            return True
+    job3 = worker.Job()
+    job3.proc = Alive()
+    t0 = time.time()
+    job3.stop()
+    assert time.time() - t0 < 0.5 and job3.stopped and killed == []
+    release.set()
+    for _ in range(50):
+        if killed:
+            break
+        time.sleep(0.02)
+    assert killed == [4242]

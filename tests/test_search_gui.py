@@ -325,3 +325,18 @@ def test_ctrl_a_selects_the_whole_list_and_enter_watches(ms, monkeypatch):
     assert pump(ms.root, lambda: r["match"])
     press(ms.root, t.tree, "<Return>")
     assert played == ["Blur - Song 2"]
+
+
+def test_switching_to_music_search_lists_the_library_in_the_background(ms):
+    """Every switch to the tab re-reads the library folder: off the Tk thread (F6)."""
+    ms.tab.set_rows(list(ROWS))
+    assert ms.tab.rows[0]["own"] == "have"
+    for r in ms.tab.rows:
+        r["own"] = ""
+    jobs = []
+    ms.tab.app.run_bg = lambda fn, done, failed=None, progress=None: jobs.append((fn, done))
+    ms.tab.refresh_library()
+    assert len(jobs) == 1 and ms.tab.rows[0]["own"] == ""
+    fn, done = jobs[0]
+    done(fn(lambda m: None))
+    assert [r["own"] for r in ms.tab.rows] == ["have", "", ""]

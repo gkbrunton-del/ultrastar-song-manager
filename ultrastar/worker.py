@@ -58,16 +58,25 @@ def kill_tree(pid):
 
 
 class Job:
+    """poll() and stop() never wait (they run on the Tk thread): a process
+    that has reported is left to exit on its own, one that died silently is
+    given GRACE_S for its last messages over later polls, and stop() kills the
+    tree on a thread of its own."""
+    GRACE_S = 0.5
+
     def __init__(self, target=DEFAULT_TARGET):
         self.target = target
         self.proc = None
         self.q = None
         self.stopped = False
+        self._exiting = []          # finished processes not yet joined
+        self._dead_since = None     # when proc was first seen dead without a report
 
     def start(self, opts):
         ctx = mp.get_context("spawn")          # same behaviour on Windows and Linux
         self.q = ctx.Queue()
         self.stopped = False
+        self._dead_since = None
         # not a daemon: the run starts its own helper processes (parallel
         # pitch tracking); stop() and closing the window kill the whole tree
         self.proc = ctx.Process(target=_child, args=(self.target, opts, self.q),
@@ -77,10 +86,19 @@ class Job:
     def running(self):
         return self.proc is not None and self.proc.is_alive()
 
+    def _reap(self):
+        """join(0) the processes that have reported and are exiting."""
+        for p in list(self._exiting):
+            p.join(0)
+            if not p.is_alive():
+                self._exiting.remove(p)
+
     def poll(self):
         """All messages waiting right now: [(kind, text)].  Adds ("error", ...)
-        if the process died without reporting (crash or kill)."""
+        if the process died without reporting (crash or kill).  Never blocks."""
+        import time
         out = []
+        self._reap()
         if self.q is None:
             return out
         while True:
@@ -88,28 +106,32 @@ class Job:
                 out.append(self.q.get_nowait())
             except (queue.Empty, OSError, ValueError):
                 break
-        if self.proc is not None and any(k in ("done", "error") for k, _ in out):
-            self.proc.join(timeout=2)              # it is exiting; let it finish
+        reported = any(k in ("done", "error") for k, _ in out)
+        if self.proc is not None and reported:
+            self._exiting.append(self.proc)        # it is exiting; reaped later
             self.proc = None                       # finished: nothing more to report
+            self._reap()
             return out
-        if (self.proc is not None and not self.proc.is_alive()
-                and not any(k in ("done", "error") for k, _ in out)):
-            try:                                   # last messages may still be in flight
-                out.append(self.q.get(timeout=0.5))
-            except (queue.Empty, OSError, ValueError):
-                pass
-            if not any(k in ("done", "error") for k, _ in out):
+        if self.proc is not None and not self.proc.is_alive():
+            now = time.monotonic()
+            if self._dead_since is None:           # last messages may still be in flight
+                self._dead_since = now
+            if self.stopped or now - self._dead_since >= self.GRACE_S:
                 msg = "stopped" if self.stopped else (
                     f"worker ended unexpectedly (exit code {self.proc.exitcode})")
                 out.append(("stopped" if self.stopped else "error", msg))
-            self.proc = None
+                self.proc.join(0)
+                self.proc = None
         return out
 
     def stop(self):
+        """Kill the job's process tree; poll() reports ("stopped", ...) once
+        it is gone.  taskkill runs on a (non-daemon) thread, so it finishes
+        even when the window is closing."""
         if self.running():
+            import threading
             self.stopped = True
-            kill_tree(self.proc.pid)
-            self.proc.join(timeout=5)
+            threading.Thread(target=kill_tree, args=(self.proc.pid,), daemon=False).start()
 
 
 if __name__ == "__main__":       # pragma: no cover - manual check

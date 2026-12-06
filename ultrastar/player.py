@@ -190,6 +190,51 @@ class VideoSource:
         self.cap.release()
 
 
+class VideoReader:
+    """A VideoSource decoding on a thread of its own, so a slow drive never
+    holds up the 30 ms Tk tick: at(t) asks for the frame at t and returns at
+    once with the newest frame decoded so far (`pos` is its time)."""
+
+    def __init__(self, path, source=VideoSource):
+        import threading
+        self.src = source(path)
+        self.fps, self.length = self.src.fps, self.src.length
+        self.frame, self.pos = None, -1.0
+        self._want, self._stop = None, False
+        self._cv = threading.Condition()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def at(self, t):
+        if t < 0 or (self.length and t > self.length + 1):
+            return None
+        with self._cv:
+            self._want = t
+            self._cv.notify()
+        return self.frame
+
+    def _run(self):
+        while True:
+            with self._cv:
+                while not self._stop and self._want is None:
+                    self._cv.wait()
+                if self._stop:
+                    break
+                t, self._want = self._want, None
+            try:
+                f = self.src.at(t)
+            except Exception:                  # noqa: BLE001 - a bad frame: keep the last
+                continue
+            if f is not None:
+                self.frame, self.pos = f, self.src.pos
+        self.src.close()
+
+    def close(self):
+        with self._cv:
+            self._stop = True
+            self._cv.notify()
+
+
 # ------------------------------------------------------------ window ---
 class SongPreview:
     TICK_MS = 30
@@ -270,7 +315,7 @@ class SongPreview:
         if self.video_path:
             try:
                 from PIL import ImageTk  # noqa: F401  (frames are shown through Pillow)
-                self.video = VideoSource(self.video_path)
+                self.video = VideoReader(self.video_path)
                 return
             except ImportError:
                 self.messages.append("for video:  pip install opencv-python pillow")
