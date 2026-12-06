@@ -80,16 +80,17 @@ class BackupFailed(OSError):
     """The backup couldn't be made: don't overwrite the chart."""
 
 
-def make_backup(path, reason="", keep=KEEP, now=None):
+def make_backup(path, reason="", keep=KEEP, now=None, force=False):
     """Copy `path` into its .backups/ folder before it is overwritten.
     -> the copy's path, or None when no copy is needed (no file yet, or the
-    same as the newest copy).  Raises BackupFailed when the copy can't be
+    same as the newest copy, unless force: a copy carrying this reason is
+    wanted, as Health Check fixes need for their undo).  Raises BackupFailed when the copy can't be
     made: the caller must then leave the chart as it is."""
     try:
         if not os.path.isfile(path):
             return None
         prev = list_backups(path)
-        if prev and filecmp.cmp(prev[0]["file"], path, shallow=False):
+        if prev and not force and filecmp.cmp(prev[0]["file"], path, shallow=False):
             return None
         d = backup_dir(path)
         os.makedirs(d, exist_ok=True)
