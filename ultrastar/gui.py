@@ -222,6 +222,22 @@ def build_editor(parent, root, app):
         cb = ttk.Checkbutton(opts_f, text=text, variable=var)
         cb.grid(row=i % 5, column=i // 5, sticky="w", padx=(0, 18), pady=2)
         Tooltip(cb, tip)
+    opt_cbs = opts_f.grid_slaves()[::-1]
+    opt_cols = {"n": 3}
+
+    def reflow_options(event):
+        """Fewer option columns when the card is narrower than 3 of them (a
+        1024 px screen, e.g. the GitHub test runner, cut the right column off),
+        back to 3 (5 rows) when there is room."""
+        colw = max(cb.winfo_reqwidth() for cb in opt_cbs) + 18
+        cols = max(1, min(3, (event.width - 24) // colw))
+        if cols == opt_cols["n"]:
+            return
+        opt_cols["n"] = cols
+        rows = -(-len(opt_cbs) // cols)
+        for i, cb in enumerate(opt_cbs):
+            cb.grid(row=i % rows, column=i // rows)
+    opts_f.bind("<Configure>", reflow_options)
 
     # ---- actions
     btns = ttk.Frame(outer)

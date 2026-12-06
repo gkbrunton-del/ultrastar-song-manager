@@ -512,10 +512,16 @@ def test_replacing_a_video_queues_just_the_video_with_the_chosen_link(dl):
     assert job["url"] == "https://youtu.be/better"
 
 
+@pytest.mark.parametrize("screen", [None, (1024, 768), (1366, 768)])
 def test_generator_tab_shows_every_setting_and_option(tmp_path, monkeypatch,
-                                                      no_display_check):
+                                                      no_display_check, screen):
     """Two more settings (pitch steps) made a third settings column that pushed
-    options off the right edge of the window at its usual size."""
+    options off the right edge of the window at its usual size.  On a 1024 px
+    screen (the GitHub test runner's) the options now wrap into fewer columns."""
+    if screen:
+        import tkinter
+        monkeypatch.setattr(tkinter.Misc, "winfo_screenwidth", lambda self: screen[0])
+        monkeypatch.setattr(tkinter.Misc, "winfo_screenheight", lambda self: screen[1])
     settings.put("library", str(tmp_path))
     monkeypatch.setattr(gui, "ask_library", lambda *a, **k: None)
     out = {}
