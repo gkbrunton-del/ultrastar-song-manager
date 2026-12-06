@@ -52,6 +52,7 @@ class ChartDoc:
         except UnicodeDecodeError:
             text = raw.decode("cp1252", errors="replace")
         pending_br = None
+        self.bad_lines = []        # note lines that can't be read (M3)
         singer = 0                 # 0 = solo; 1 / 2 after a P1 / P2 line (duets)
         first_of = set()           # singers whose first note has been read
         for ln in text.splitlines():
@@ -64,6 +65,7 @@ class ChartDoc:
                 try:
                     b, l, pt = int(p[1]), int(p[2]), int(p[3])
                 except (ValueError, IndexError):
+                    self.bad_lines.append(s)        # kept out, so no saving (below)
                     continue
                 n = self._new(s[0], b, l, pt, p[4] if len(p) > 4 else "",
                               pending_br if singer in first_of else None)
@@ -92,6 +94,11 @@ class ChartDoc:
                              "not an UltraStar chart?")
         if self.tag("RELATIVE").lower() in ("yes", "true", "1"):
             self.read_only = "#RELATIVE charts can be viewed but not edited"
+        if self.bad_lines and not self.read_only:
+            n = len(self.bad_lines)
+            self.read_only = (f"{n} note line(s) can't be read (e.g. "
+                              f"{self.bad_lines[0][:40]!r}); saving would drop them - "
+                              "fix them in a text editor first")
         # '-' lines without a usable beat: put the break where the gap is
         self.sort()
         for i, n in enumerate(self.notes):
@@ -561,7 +568,9 @@ class ChartDoc:
 
     # ---- writing ------------------------------------------------------
     def lines_out(self):
-        out = list(self.header)
+        # always written as UTF-8 (save), so an #ENCODING tag (CP1252...) would
+        # make UltraStar read the accents wrong: dropped, as health.fix("utf8") does
+        out = [h for h in self.header if h[1:].partition(":")[0].strip().upper() != "ENCODING"]
         for s in self.singers():
             if self.duet:
                 out.append(f"P{s or 1}")
@@ -582,16 +591,11 @@ class ChartDoc:
         if self.read_only:
             raise ValueError("can't save: " + self.read_only)
         path = path or self.path
-        bak = None
-        if os.path.exists(path) and not os.path.exists(backup_path(path)):
-            shutil.copy2(path, backup_path(path))
-            bak = backup_path(path)
         from .backups import make_backup
-        make_backup(path, "before saving in the UltraStar File Editor")
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(self.lines_out()) + "\n")
-        os.replace(tmp, path)
+        from .fileio import keep_original, write_text
+        bak = keep_original(path)
+        make_backup(path, "before saving in the UltraStar File Editor")   # raises: no save
+        write_text(path, "\n".join(self.lines_out()) + "\n")
         self.path = path
         self.saved_state = self._state()
         return bak

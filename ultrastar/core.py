@@ -49,6 +49,9 @@ class Note:
 class Options:
     mp3: str
     out_dir: str = DEFAULT_OUT
+    out_folder: str = ""         # a song already in the library: its folder, so the
+                                 # chart is replaced there (not a new "Artist - Title")
+    chart_name: str = ""         # ...and its chart's name without .txt ("" = the folder's)
     lyrics: str = ""
     title: str = ""
     artist: str = ""

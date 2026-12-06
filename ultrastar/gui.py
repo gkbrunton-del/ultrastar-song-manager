@@ -298,6 +298,14 @@ def build_editor(parent, root, app):
         activity.config(text=f"Generating {name}: {stage}  (controls unlock when it "
                         "finishes; Stop ends it)")
 
+    # the library song the fields were filled from (load_song): a run on its
+    # mp3 replaces that song's chart in its own folder (M1)
+    target = {"mp3": None, "folder": "", "chart": ""}
+
+    def _key(path):
+        p = (path or "").strip().strip('"')
+        return os.path.normcase(os.path.abspath(p)) if p else ""
+
     def open_preview(chart, ref=None):
         try:
             return show_editor(chart, ref, master=root)
@@ -308,8 +316,8 @@ def build_editor(parent, root, app):
 
     def editor_target():
         """-> (chart path or None, reference path or None)."""
-        chart = expected_chart(v["out"].get(), v["mp3"].get(), v["artist"].get(),
-                               v["title"].get())
+        chart = target_chart(_fields()) or expected_chart(
+            v["out"].get(), v["mp3"].get(), v["artist"].get(), v["title"].get())
         if not chart or not os.path.isfile(chart):
             return None, None
         return chart, find_reference(chart)
@@ -356,9 +364,11 @@ def build_editor(parent, root, app):
         fields = _fields()
         chart_check["running"], chart_check["again"] = True, False
 
+        own = target_chart(fields)
+
         def body():
             try:
-                chart = expected_chart(*fields)
+                chart = own or expected_chart(*fields)
                 ok = bool(chart) and os.path.isfile(chart)
             except Exception:                    # noqa: BLE001 - just greyed out
                 ok = False
@@ -403,7 +413,20 @@ def build_editor(parent, root, app):
                     split_semitones=semis, min_step_s=step,
                     fill_text=(fillword.get().strip() or "nah") if fillv.get() else "")
         o.mp3 = o.mp3.strip().strip('"')
+        if target["mp3"] and _key(o.mp3) == target["mp3"]:
+            o.out_folder = target["folder"]
+            if target["chart"]:
+                o.chart_name = os.path.splitext(os.path.basename(target["chart"]))[0]
         return o
+
+    def target_chart(fields):
+        """The chart a run with these fields replaces when the song came from
+        the library (load_song's folder/chart), else None."""
+        if not (target["mp3"] and _key(fields[1]) == target["mp3"]):
+            return None
+        if target["chart"]:
+            return target["chart"]
+        return os.path.join(target["folder"], os.path.basename(target["folder"]) + ".txt")
 
     def start():
         if job.running() or not v["mp3"].get().strip():
@@ -542,7 +565,8 @@ def build_editor(parent, root, app):
         q["wait_msg"] = False
         it = q_waiting()[0]
         e = it["entry"]
-        load_song(e.mp3, e.artist, e.title, app.library() or v["out"].get())
+        load_song(e.mp3, e.artist, e.title, app.library() or v["out"].get(),
+                  getattr(e, "folder", ""), getattr(e, "chart", ""))
         if start():
             q["current"] = it
             q_set(it, "working", "Generating...")
@@ -690,11 +714,15 @@ def build_editor(parent, root, app):
     def fmt(sec):
         return f"{int(sec) // 60}:{int(sec) % 60:02d}"
 
-    def load_song(mp3, artist, title, out):
-        """Fill the song fields (from the Inventory tab)."""
+    def load_song(mp3, artist, title, out, folder="", chart=""):
+        """Fill the song fields (from the Inventory tab).  folder/chart: the
+        song is already in the library there, so a run replaces that chart
+        (Options.out_folder/chart_name) instead of naming a new folder."""
         if job.running():
             return False
         filled["path"] = mp3              # keep the given Artist/Title
+        target.update(mp3=_key(mp3) if folder else None, folder=folder or "",
+                      chart=chart or "")
         v["mp3"].set(mp3 or "")
         v["lyrics"].set("")
         v["artist"].set(artist or "")
@@ -709,6 +737,8 @@ def build_editor(parent, root, app):
             e = it["entry"]
             items.append({"mp3": e.mp3 or "", "artist": e.artist or "",
                           "title": e.title or "", "name": getattr(e, "name", "") or "",
+                          "folder": getattr(e, "folder", "") or "",
+                          "chart": getattr(e, "chart", "") or "",
                           "state": it["state"], "status": it["status"]})
         return {"paused": q["paused"], "items": items}
 
@@ -732,7 +762,8 @@ def build_editor(parent, root, app):
                    os.path.normcase(os.path.abspath(mp3)) for i in q["items"]):
                 continue
             e = Entry(mp3=mp3, artist=s.get("artist") or "", title=s.get("title") or "",
-                      name=s.get("name") or "")
+                      name=s.get("name") or "", folder=s.get("folder") or "",
+                      chart=s.get("chart") or "")
             it = {"key": q["next"], "entry": e, "state": s["state"],
                   "status": s.get("status") or "Waiting"}
             q["next"] += 1
@@ -887,7 +918,8 @@ def run_gui():
         if editor.running():
             editor.log("Can't load another song while one is being generated.")
         else:
-            editor.load_song(e.mp3, e.artist, e.title, app.library())
+            editor.load_song(e.mp3, e.artist, e.title, app.library(),
+                             getattr(e, "folder", ""), getattr(e, "chart", ""))
         nb.select(tabs["ed"])
         return not editor.running()
     app.load_in_editor = load_in_editor

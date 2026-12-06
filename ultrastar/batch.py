@@ -12,7 +12,8 @@ import copy
 import os
 import shutil
 
-from .library import read_song, set_year_genre, song_name
+from .fileio import keep_original
+from .library import put_in_place, read_song, set_year_genre, song_name
 from .sources import audio_extract, cover, songinfo, video
 
 TARGET = "ultrastar.batch:process_item"
@@ -296,67 +297,16 @@ def repair_item(item, log=print):
         return folder
     status("Generating UltraStar file")
     from . import pipeline
-    if e.chart and not os.path.exists(e.chart + ".bak"):
-        shutil.copyfile(e.chart, e.chart + ".bak")
+    keep_original(e.chart)
     opts = copy.copy(item["opts"])
     f_artist, sep, f_title = name.partition(" - ")
     opts.mp3 = os.path.join(folder, os.path.basename(new["mp3"]))
     opts.out_dir, opts.lyrics = os.path.dirname(os.path.normpath(folder)), ""
     opts.artist, opts.title = (f_artist, f_title) if sep else (e.artist, e.title)
+    # the chart is replaced where it is, whatever the folder and chart are called
+    opts.out_folder = os.path.normpath(folder)
+    opts.chart_name = os.path.splitext(os.path.basename(e.chart))[0] if e.chart else ""
     return pipeline.generate(opts, log)
-
-
-def retire(path, log=print):
-    """Get an old file out of the way: to the Recycle Bin, or - on a drive
-    with no bin, or when that fails - kept beside it as '<name>.replaced'
-    (never deleted for good).  -> where it was kept, or None (the bin)."""
-    from . import library as lib
-    try:
-        lib.send_to_trash(path)
-        return None
-    except OSError as err:
-        aside = path + ".replaced"
-        n = 1
-        while os.path.exists(aside):
-            n += 1
-            aside = f"{path}.replaced{n}"
-        os.replace(path, aside)
-        log(f"  WARNING: {os.path.basename(path)} not sent to the Recycle Bin ({err}); "
-            f"kept as {os.path.basename(aside)}")
-        return aside
-
-
-def put_in_place(src, dst, olds=(), log=print):
-    """Move a new file (src) to dst in a song folder, replacing dst and the
-    files in olds, with no moment where the song has neither: the new file goes
-    beside dst first (dst + '.new'), then the old ones are retired (bin, or
-    kept as .replaced), then the new one takes dst's name.  When a step fails,
-    files kept aside go back and the error is raised; the new file is never
-    lost (left as dst + '.new' if it can't be put in place)."""
-    part = dst + ".new"
-    shutil.move(src, part)
-    kept = []
-    try:
-        for p in dict.fromkeys(o for o in (*olds, dst) if o):
-            if os.path.exists(p):
-                kept.append((p, retire(p, log)))
-        os.replace(part, dst)
-    except BaseException:
-        for p, aside in kept:
-            if aside and not os.path.exists(p):
-                try:
-                    os.replace(aside, p)
-                except OSError:
-                    pass
-        if not os.path.exists(dst):
-            log(f"  the new file is kept as {os.path.basename(part)}")
-        else:
-            try:
-                os.remove(part)
-            except OSError:
-                pass
-        raise
-    return dst
 
 
 def video_gap(music, video_file, ffmpeg, log=print):

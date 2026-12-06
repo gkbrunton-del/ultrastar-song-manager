@@ -864,3 +864,42 @@ def test_viewing_a_backup_points_at_the_real_mp3_and_tidies_up(tmp_path):
         shutil.rmtree(f2)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_one_failed_song_does_not_stop_year_genre_or_covers(tmp_path, root, monkeypatch):
+    """M6: each song is tried; the failures are listed once at the end."""
+    from tkinter import messagebox, ttk
+
+    from ultrastar.sources import cover, songinfo
+    for n in ("A - One", "B - Two", "C - Three"):
+        song(tmp_path, n, cover=False)
+    app = make_app(root, tmp_path)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    inv.table.checked = {r["id"] for r in inv.table.rows}
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    errors = []
+    monkeypatch.setattr(messagebox, "showerror", lambda title, msg, **k: errors.append(msg))
+
+    def lookup(artist, title, log=None):
+        if title == "Two":
+            raise OSError("offline")
+        return {"year": "1999", "genre": "Pop", "source": "x"}
+    monkeypatch.setattr(songinfo, "lookup", lookup)
+    inv.fill_missing_info()
+    for n, t in (("A - One", "One"), ("C - Three", "Three")):
+        assert "#YEAR:1999" in (tmp_path / n / f"{n}.txt").read_text()
+    assert "1 failed" in inv.status.cget("text") and "B - Two: offline" in errors[-1]
+
+    def auto_cover(artist, title, dst):
+        if title == "One":
+            raise OSError("no network")
+        open(dst, "wb").write(b"jpg")
+        return dst, "x"
+    monkeypatch.setattr(cover, "auto_cover", auto_cover)
+    inv.table.checked = {r["id"] for r in inv.table.rows}
+    inv.find_missing_covers()
+    assert (tmp_path / "C - Three" / "C - Three.jpg").exists()
+    assert (tmp_path / "B - Two" / "B - Two.jpg").exists() and "A - One: no network" in errors[-1]

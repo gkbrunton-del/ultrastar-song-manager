@@ -1,4 +1,5 @@
 """Handoff section 8, items 7-8, plus the chart loader and the CLI wiring."""
+import os
 import subprocess
 
 import sys
@@ -323,3 +324,43 @@ def test_cli_pitch_step_settings(monkeypatch):
     run_main(monkeypatch, "song.mp3", "--split-semitones", "3", "--min-step", "0.2")
     run_main(monkeypatch, "song.mp3")
     assert [(o.split_semitones, o.min_step_s) for o in seen] == [(3.0, 0.2), (2.0, 0.15)]
+
+
+def test_a_library_song_is_generated_in_its_own_folder(tmp_path):
+    """Generate on a song whose folder or chart has another name replaces that
+    chart, not a new 'Artist - Title' folder with a second mp3 (M1)."""
+    lib = tmp_path / "lib"
+    folder = lib / "Beatles - Help (Remastered 2011)"
+    folder.mkdir(parents=True)
+    mp3 = folder / "help.mp3"
+    mp3.write_bytes(b"music")
+    o = core.Options(mp3=str(mp3), out_dir=str(lib), artist="Beatles", title="Help",
+                     out_folder=str(folder), chart_name="Beatles - Help Good")
+    assert pipeline.song_folder(o) == (str(folder), "Beatles - Help Good")
+    o2 = core.Options(mp3=str(mp3), out_dir=str(lib), artist="AC/DC", title="T?")
+    assert pipeline.song_folder(o2) == (str(lib / "AC_DC - T_"), "AC_DC - T_")
+    # the folder's own mp3 is used where it is: nothing copied
+    assert pipeline.place_mp3(str(mp3), str(folder), "Beatles - Help Good") == str(mp3)
+    assert sorted(os.listdir(folder)) == ["help.mp3"]
+
+
+def test_a_different_mp3_never_overwrites_the_library_copy_in_place(tmp_path, monkeypatch):
+    """Generator tab with an mp3 from elsewhere for a song already in the
+    library: the old mp3 goes to the bin first (M2); the same file isn't copied."""
+    from ultrastar import library
+    out = tmp_path / "A - B"
+    out.mkdir()
+    (out / "A - B.mp3").write_bytes(b"old music")
+    src = tmp_path / "new.mp3"
+    src.write_bytes(b"old music")
+    trashed = []
+    monkeypatch.setattr(library, "send_to_trash", lambda p: trashed.append(
+        (os.path.basename(p), open(p, "rb").read())) or os.remove(p))
+    logs = []
+    assert pipeline.place_mp3(str(src), str(out), "A - B", logs.append) == str(out / "A - B.mp3")
+    assert trashed == [] and logs == []                      # identical: left alone
+    src.write_bytes(b"new music")
+    pipeline.place_mp3(str(src), str(out), "A - B", logs.append)
+    assert trashed == [("A - B.mp3", b"old music")]
+    assert (out / "A - B.mp3").read_bytes() == b"new music"
+    assert sorted(os.listdir(out)) == ["A - B.mp3"] and "different file" in logs[0]

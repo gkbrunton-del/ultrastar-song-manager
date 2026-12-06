@@ -144,7 +144,11 @@ def _chart_problems(e, add):
         add("warning", "no 'E' line at the end of the notes")
     pairs = [(x, y) for sec in sections for x, y in zip(sec, sec[1:])]
     if any(b < a for (a, _, _), (b, _, _) in pairs):
-        add("warning", "notes are out of order", "sort")
+        # the sort fix saves through ChartDoc, which would drop the unreadable
+        # lines: offered only when every note line can be read
+        add("warning", "notes are out of order" + (
+            " (fix the unreadable note lines first)" if bad_lines else ""),
+            "" if bad_lines else "sort")
     else:
         overlaps = sum(1 for (a, la, _), (b, _, _) in pairs if b < a + la)
         if overlaps:

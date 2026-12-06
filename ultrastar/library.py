@@ -6,6 +6,7 @@ and chart header), set a header tag, and send a folder to the Recycle Bin.
 No Tk here, so it is easy to test."""
 import os
 import re
+import shutil
 from dataclasses import dataclass
 
 from .chart import read_header
@@ -815,6 +816,58 @@ def send_to_trash(path, permanent_ok=False):
     except ImportError:
         raise OSError("no trash available here (pip install send2trash)") from None
     send2trash(path)
+
+
+def retire(path, log=print):
+    """Get an old file out of the way: to the Recycle Bin, or - on a drive
+    with no bin, or when that fails - kept beside it as '<name>.replaced'
+    (never deleted for good).  -> where it was kept, or None (the bin)."""
+    try:
+        send_to_trash(path)
+        return None
+    except OSError as err:
+        aside = path + ".replaced"
+        n = 1
+        while os.path.exists(aside):
+            n += 1
+            aside = f"{path}.replaced{n}"
+        os.replace(path, aside)
+        log(f"  WARNING: {os.path.basename(path)} not sent to the Recycle Bin ({err}); "
+            f"kept as {os.path.basename(aside)}")
+        return aside
+
+
+def put_in_place(src, dst, olds=(), log=print):
+    """Move a new file (src) to dst in a song folder, replacing dst and the
+    files in olds, with no moment where the song has neither: the new file goes
+    beside dst first (dst + '.new'), then the old ones are retired (bin, or
+    kept as .replaced), then the new one takes dst's name.  When a step fails,
+    files kept aside go back and the error is raised; the new file is never
+    lost (left as dst + '.new' if it can't be put in place)."""
+    part = dst + ".new"
+    shutil.move(src, part)
+    kept = []
+    try:
+        for p in dict.fromkeys(o for o in (*olds, dst) if o):
+            if os.path.exists(p):
+                kept.append((p, retire(p, log)))
+        os.replace(part, dst)
+    except BaseException:
+        for p, aside in kept:
+            if aside and not os.path.exists(p):
+                try:
+                    os.replace(aside, p)
+                except OSError:
+                    pass
+        if not os.path.exists(dst):
+            log(f"  the new file is kept as {os.path.basename(part)}")
+        else:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+        raise
+    return dst
 
 
 def open_folder(path):

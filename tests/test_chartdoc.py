@@ -260,3 +260,28 @@ def test_replace_filler_text(tmp_path):
     only = {d.notes[1]["id"]}
     assert d.replace_text("nah", "la", ids=only) == 1 and d.notes[0]["text"] == "Nah"
     assert d.replace_text("xyz", "la") == 0 and d.replace_text("nah", "  ") == 0
+
+
+def test_unreadable_note_lines_make_the_chart_view_only(tmp_path):
+    """Saving would leave them out (M3): the editor opens it read-only instead."""
+    p = tmp_path / "c.txt"
+    p.write_text("#TITLE:T\n#ARTIST:A\n#BPM:300\n: 0 4 1 a\n: four 4 1 b\n: 8 4 1 c\nE\n",
+                 encoding="utf-8")
+    doc = ChartDoc(str(p))
+    assert doc.bad_lines == [": four 4 1 b"] and "can't be read" in doc.read_only
+    with pytest.raises(ValueError):
+        doc.save()
+    assert ": four 4 1 b" in p.read_text(encoding="utf-8")
+
+
+def test_save_drops_the_cp1252_encoding_tag(tmp_path):
+    """The editor always saves UTF-8, so #ENCODING:CP1252 would make UltraStar
+    show the accents wrong (M5)."""
+    p = tmp_path / "c.txt"
+    p.write_bytes("#TITLE:Café\n#ARTIST:A\n#ENCODING:CP1252\n#BPM:300\n: 0 4 1 é\nE\n"
+                  .encode("cp1252"))
+    doc = ChartDoc(str(p))
+    doc.save()
+    text = p.read_bytes().decode("utf-8")
+    assert "#ENCODING" not in text and "#TITLE:Café" in text and "é\n" in text
+    assert os.path.exists(backup_path(str(p)))

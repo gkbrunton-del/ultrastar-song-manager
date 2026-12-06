@@ -699,19 +699,26 @@ class InventoryTab:
         self.info_btn.state(["disabled"])
 
         def work(report):
-            filled = 0
+            filled, failed = 0, []
             for i, e in enumerate(todo, 1):
                 report(f"Year/genre: {i}/{len(todo)} {e.name}")
-                info = songinfo.lookup(e.artist, e.title)
-                got = library.set_year_genre(e, "" if e.year else info["year"],
-                                             "" if e.genre else info["genre"])
+                try:          # one song's failure doesn't stop the rest
+                    info = songinfo.lookup(e.artist, e.title)
+                    got = library.set_year_genre(e, "" if e.year else info["year"],
+                                                 "" if e.genre else info["genre"])
+                except Exception as err:       # noqa: BLE001 - listed at the end
+                    failed.append(f"{e.name}: {err}")
+                    continue
                 filled += bool(got)
-            return filled
+            return filled, failed
 
-        def done(filled):
+        def done(got):
+            filled, failed = got
             self.info_btn.state(["!disabled"])
-            self.status.config(text=f"Filled year/genre for {filled} of {len(todo)} songs")
+            self.status.config(text=f"Filled year/genre for {filled} of {len(todo)} songs"
+                               + (f"; {len(failed)} failed" if failed else ""))
             self.rescan(quiet=True)
+            show_failures("Fill Year/Genre", failed, self.root)
 
         def failed(err):
             self.info_btn.state(["!disabled"])
@@ -925,27 +932,43 @@ class InventoryTab:
         self.covers_btn.state(["disabled"])
 
         def work(report):
-            found = 0
+            found, failed = 0, []
             for i, e in enumerate(todo, 1):
                 report(f"Covers: {i}/{len(todo)} {e.name}")
                 dst = os.path.join(e.folder, e.name + ".jpg")
-                got, _how = cover.auto_cover(e.artist, e.title, dst)
-                if got:
-                    found += 1
-                    if e.chart:
+                try:          # one song's failure doesn't stop the rest
+                    got, _how = cover.auto_cover(e.artist, e.title, dst)
+                    if got and e.chart:
                         library.set_header_tag(e.chart, "COVER", os.path.basename(dst))
-            return found
+                except Exception as err:       # noqa: BLE001 - listed at the end
+                    failed.append(f"{e.name}: {err}")
+                    continue
+                found += bool(got)
+            return found, failed
 
-        def done(found):
+        def done(got):
+            found, failed = got
             self.covers_btn.state(["!disabled"])
-            self.status.config(text=f"Saved {found} of {len(todo)} covers")
+            self.status.config(text=f"Saved {found} of {len(todo)} covers"
+                               + (f"; {len(failed)} failed" if failed else ""))
             self.rescan(quiet=True)
+            show_failures("Find Covers", failed, self.root)
 
         def failed(err):
             self.covers_btn.state(["!disabled"])
             self.status.config(text=f"Cover search failed: {err}")
             self.rescan(quiet=True)
         self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
+
+
+def show_failures(title, failed, parent):
+    """The songs a batch action couldn't do, listed once at the end."""
+    if not failed:
+        return
+    from tkinter import messagebox
+    more = f"\n... and {len(failed) - 15} more" if len(failed) > 15 else ""
+    messagebox.showerror(title, f"{len(failed)} song(s) couldn't be done:\n\n"
+                         + "\n".join(failed[:15]) + more, parent=parent)
 
 
 def trash(path, permanent=False):

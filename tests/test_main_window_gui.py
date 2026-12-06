@@ -678,3 +678,31 @@ def test_editor_button_looks_for_the_chart_off_the_tk_thread(
 
     run_main_window(monkeypatch, check)
     assert seen["on"] and threads and not any(threads)
+
+
+def test_generating_a_library_song_targets_its_own_folder(
+        tmp_path, monkeypatch, no_display_check):
+    """Load in Generator / the queue carry the song's folder and chart, so the
+    run replaces that chart (M1); a hand-picked mp3 elsewhere names a new one."""
+    lib = tmp_path / "lib"
+    d = make_song(lib, "Beatles - Help (Remastered)")
+    settings.put("library", str(lib))
+    seen = {}
+
+    def check(root, made):
+        app = made["app"]
+        mp3 = str(d / "Beatles - Help (Remastered).mp3")
+        entry = types.SimpleNamespace(mp3=mp3, artist="Beatles", title="Help",
+                                      folder=str(d),
+                                      chart=str(d / "Beatles - Help (Remastered).txt"))
+        app.load_in_editor(entry)
+        o = app.options()
+        seen["own"] = (o.out_folder, o.chart_name)
+        other = types.SimpleNamespace(mp3=str(tmp_path / "x.mp3"), artist="A", title="B")
+        app.load_in_editor(other)
+        o = app.options()
+        seen["new"] = (o.out_folder, o.chart_name)
+
+    run_main_window(monkeypatch, check)
+    assert seen["own"] == (str(d), "Beatles - Help (Remastered)")
+    assert seen["new"] == ("", "")

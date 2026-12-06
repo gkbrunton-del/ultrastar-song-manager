@@ -26,6 +26,7 @@ from .core import LANGS, SR
 from .fill import (choose_vocable, filler_words, find_wordless_singing, fold_filler_pitches,
                    lyric_vocables)
 from .gpu import DLL_DIRS
+from .library import put_in_place, song_name
 from .lyrics import (backing_key, backing_words, fetch_lyrics, lrc_to_lines, parse_lrc,
                      parse_lyrics, read_lyrics)
 from .metadata import clean_title, collect_tags, guess_artist_title, read_tags
@@ -207,12 +208,12 @@ def _learned(notes, opts, log):
     the snapshot so the next lesson is measured against the raw generator)."""
     try:
         from . import learn
-        name = re.sub(r'[<>:"/\\|?*]', "_", f"{opts.artist} - {opts.title}")
+        out, name = song_folder(opts)
         # the chart this run replaces may hold fresh edits: learn them first
-        learn.record(os.path.join(opts.out_dir, name, name + ".txt"), log)
+        learn.record(os.path.join(out, name + ".txt"), log)
         if not opts.learn_edits:
             return opts.golden_fraction, {}
-        adj = learn.adjustments(opts.out_dir, name)
+        adj = learn.adjustments(opts.out_dir, os.path.basename(out))
         return learn.apply(notes, adj, opts.golden_fraction, log), adj
     except Exception as e:                       # never stop a run for this
         log(f"  (couldn't use what was learned from edits: {e})")
@@ -226,6 +227,41 @@ def _feedback_archive(txt, log):
         archive_if_edited(txt, log)
     except Exception as e:                       # never stop a run for this
         log(f"  (couldn't keep the edited chart for the accuracy report: {e})")
+
+
+def song_folder(opts):
+    """-> (folder, chart name without .txt) a run writes to.  A song already
+    in the library (opts.out_folder) keeps its folder and chart name; a new one
+    gets <out_dir>/<Artist - Title> (library.song_name)."""
+    if opts.out_folder:
+        out = os.path.normpath(opts.out_folder)
+        return out, opts.chart_name or os.path.basename(out)
+    name = song_name(opts.artist, opts.title)
+    return os.path.join(opts.out_dir, name), name
+
+
+def place_mp3(src, out, name, log=print):
+    """The song's mp3 in its folder -> its path there.  An mp3 already in the
+    folder is used where it is.  Else it is copied to <name>.mp3: a different
+    file already there is not overwritten in place - it goes to the Recycle
+    Bin (or is kept as .replaced) and the copy goes in in one step."""
+    import filecmp
+    if os.path.normcase(os.path.dirname(os.path.abspath(src))) == \
+            os.path.normcase(os.path.abspath(out)):
+        return os.path.abspath(src)
+    dst = os.path.join(out, name + ".mp3")
+    if os.path.exists(dst) and os.path.samefile(src, dst):
+        return dst
+    if os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(src) \
+            and filecmp.cmp(src, dst, shallow=False):
+        return dst
+    tmp = os.path.join(out, name + ".mp3.part")
+    shutil.copyfile(src, tmp)
+    if os.path.exists(dst):
+        log(f"  the folder's {os.path.basename(dst)} is a different file: replacing it "
+            "(the old one goes to the Recycle Bin)")
+    put_in_place(tmp, dst, (), log)
+    return dst
 
 
 def _backup(txt, log):
@@ -593,12 +629,9 @@ def generate(opts, log=print):
                 log("Duet: the voices don't separate clearly by pitch - written as a solo "
                     "chart (give lines to singer 2 in the editor: right-click > Singer)")
 
-        name = re.sub(r'[<>:"/\\|?*]', "_", f"{opts.artist} - {opts.title}")
-        out = os.path.join(opts.out_dir, name)
+        out, name = song_folder(opts)
         os.makedirs(out, exist_ok=True)
-        dst_mp3 = os.path.join(out, name + ".mp3")
-        if not (os.path.exists(dst_mp3) and os.path.samefile(opts.mp3, dst_mp3)):
-            shutil.copyfile(opts.mp3, dst_mp3)
+        dst_mp3 = place_mp3(opts.mp3, out, name, log)
         txt = os.path.join(out, name + ".txt")
         meta["tags"] = collect_tags(opts.mp3, out, name, txt, opts.artist, opts.title, log)
         add_year_genre(meta, opts, log, early)
@@ -611,7 +644,8 @@ def generate(opts, log=print):
                         f.write(fetched[key_])
         _feedback_archive(txt, log)
         _backup(txt, log)
-        write_txt(txt, opts, notes, bpm, int(round(gap_s * 1000)), name + ".mp3", meta)
+        write_txt(txt, opts, notes, bpm, int(round(gap_s * 1000)), os.path.basename(dst_mp3),
+                  meta)
         conf = _confidence(notes, times, voiced, key, stats, len(asr), n_fill, isolated,
                            bool(lyric_lines), bool(windows), log)
         _feedback_snapshot(txt, opts, dict(bpm=bpm, gap_ms=int(round(gap_s * 1000)),

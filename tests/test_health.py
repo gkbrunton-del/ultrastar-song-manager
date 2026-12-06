@@ -142,3 +142,18 @@ def test_a_tags_padding_is_not_damage(tmp_path):
     f = tmp_path / "x.mp3"
     f.write_bytes(b"ID3\x04" + b"\0" * 10_000 + bytes(range(1, 256)) * 20_000)
     assert not health.looks_blank(str(f))
+
+
+def test_unreadable_note_lines_block_the_sort_fix(tmp_path):
+    """The sort fix saves through ChartDoc, which used to drop note lines it
+    couldn't read (M3): with such lines it is not offered, and refuses."""
+    e = song(tmp_path, chart=["#TITLE:T", "#ARTIST:A", "#MP3:Oasis - Wonderwall.mp3",
+                              "#PREVIEWSTART:1", "#BPM:300", "#GAP:0",
+                              ": 20 4 1 b", ": x 4 1 ???", ": 0 4 1 a", "E"])
+    ps = health.check_song(e)
+    assert not any(p.fix == "sort" for p in ps)
+    assert any("out of order" in p.text and "unreadable" in p.text for p in ps)
+    import pytest
+    with pytest.raises(ValueError, match="can't be read"):
+        health.fix(health.Problem(e.folder, "warning", "x", "sort", e.chart))
+    assert ": x 4 1 ???" in open(e.chart, encoding="utf-8").read()

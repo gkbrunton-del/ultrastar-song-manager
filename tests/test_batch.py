@@ -149,6 +149,8 @@ def test_repair_replaces_damaged_music_and_missing_video_and_regenerates(tmp_pat
     o = seen["opts"]
     assert o.mp3 == str(folder / "Annie - Girlfriend.mp3") and o.out_dir == str(tmp_path)
     assert (o.artist, o.title) == ("Annie", "Girlfriend") and res.endswith(".txt")
+    # the chart is replaced where it is (M1), not in a newly named folder
+    assert (o.out_folder, o.chart_name) == (str(folder), "Annie - Girlfriend")
     assert not os.path.exists(batch.work_dir(str(tmp_path), 7))
 
 
