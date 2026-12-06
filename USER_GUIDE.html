@@ -134,11 +134,34 @@ file straight away. Each song takes a few minutes (longer without an NVIDIA card
   <li><b class="ui">UltraStar File Editor</b> (on the Generator tab, once the song is loaded there)
       shows the notes on a piano roll while the song plays. Drag notes to move or stretch them,
       then save. The app learns from your corrections.</li>
-  <li><b class="ui">Health Check</b> (Inventory) looks for missing or broken files and fixes the
-      simple problems.</li>
+  <li><b class="ui">Health Check</b> (Inventory) looks for missing or broken files and problems in the
+      karaoke files, and fixes what it safely can (see below).</li>
   <li><b class="ui">Repair...</b> downloads a song's music or video again; <b class="ui">Backups...</b>
       brings back an earlier version of its karaoke file.</li>
 </ul>
+<h3>Health Check</h3>
+<p>Each row is one problem. The word in [ ] names the kind: type <code>health=overlap</code> (or
+<code>health=nochart</code>, ...) in the Inventory filter to list just the songs with that problem. The
+<b class="ui">Fix</b> column says what can be done:</p>
+<table>
+  <tr><th>Auto</th><td>Fixed by <b class="ui">Fix</b>, right away: overlapping notes (the earlier one is
+    shortened), notes with no length, a missing E line, a #GAP with text in it, a file name in the
+    karaoke file that points at a missing file when another file in the folder fits, missing preview
+    tags, a file that isn't UTF-8, notes out of order, and old leftover temp files (to the Recycle
+    Bin). Only the lines being fixed change; a note's start, pitch and words are never moved.</td></tr>
+  <tr><th>Restore</th><td>Also done by <b class="ui">Fix</b>: puts back the newest backup that is fine
+    (for example when #BPM is broken).</td></tr>
+  <tr><th>Repair / Find Cover / Generate</th><td>Done by <b class="ui">Queue Fixes</b>: Repair downloads
+    the music and/or video again (Song Downloads queue; press Start there), Find Cover searches for a
+    cover, Generate makes a new karaoke file (UltraStar Generator queue). It asks once and says how many
+    songs go to each.</td></tr>
+  <tr><th>(blank)</th><td>Needs you: open the song in the UltraStar File Editor, or decide yourself
+    (for example which copy of a song that is in the library twice to keep: the row says which one has
+    the video, the cover or the higher confidence).</td></tr>
+</table>
+<p>Fix backs up every karaoke file it changes. <b class="ui">Undo Last Fix Run</b> puts all of them back
+as they were before the last Fix (leftover files stay in the Recycle Bin). Songs that are queued or being
+worked on are left out.</p>
 
 <h2 id="video">7. Using a better video</h2>
 <p>Found a nicer video for a song you already have?</p>
