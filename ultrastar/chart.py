@@ -5,6 +5,7 @@ import re
 import numpy as np
 
 from .core import BEAT_NUM
+from .fileio import decode_chart
 
 
 def _words_of(line_notes):
@@ -328,10 +329,7 @@ def read_header(path):
             raw = f.read(64 * 1024)
     except OSError:
         return None
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = raw.decode("cp1252", errors="replace")
+    text = decode_chart(raw)[0]
     for ln in text.splitlines():
         if ln.startswith("#"):
             k, _, v = ln[1:].partition(":")
@@ -349,10 +347,7 @@ def load_ultrastar(path):
     singer = 0
     with open(path, "rb") as f:
         raw = f.read()
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:          # older charts are often Windows-1252
-        text = raw.decode("cp1252", errors="replace")
+    text = decode_chart(raw)[0]          # older charts are often Windows-1252
     for ln in text.splitlines():
         if ln.startswith("#"):
             k, _, v = ln[1:].partition(":")

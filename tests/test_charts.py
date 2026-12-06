@@ -253,3 +253,18 @@ def test_only_genre_tags_become_a_genre():
     assert charts.tag_genre("britpop") == "Britpop" and charts.tag_genre(" RnB ") == "R&B"
     assert charts.tag_genre("80s") == "" and charts.tag_genre("female vocalists") == ""
 
+
+
+def test_web_cache_keeps_what_another_process_wrote(tmp_path):
+    """The GUI and the worker each hold the cache in memory: a put reads the
+    file again first, so the other's new entries (hand-picked videos) stay (L4)."""
+    import json
+    import os
+    webcache.put("t2", "mine", 1)
+    p = webcache._path("t2")
+    data = json.load(open(p, encoding="utf-8"))
+    data["theirs"] = {"time": 0, "value": 2}            # the other process
+    open(p, "w", encoding="utf-8").write(json.dumps(data))
+    webcache.put("t2", "mine2", 3)
+    assert webcache.get("t2", "theirs") == 2 and webcache.get("t2", "mine") == 1
+    assert [f for f in os.listdir(os.path.dirname(p)) if f.endswith(".tmp")] == []

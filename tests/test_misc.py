@@ -364,3 +364,19 @@ def test_a_different_mp3_never_overwrites_the_library_copy_in_place(tmp_path, mo
     assert trashed == [("A - B.mp3", b"old music")]
     assert (out / "A - B.mp3").read_bytes() == b"new music"
     assert sorted(os.listdir(out)) == ["A - B.mp3"] and "different file" in logs[0]
+
+
+def test_a_stuck_demucs_is_stopped(tmp_path, monkeypatch):
+    """Demucs runs with a time limit (L5): a hang gives the full mix, not a
+    run that never ends."""
+    monkeypatch.setattr(audio, "_torch_cuda_status", lambda: (False, "cpu only"))
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["timeout"] = kw.get("timeout")
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+    monkeypatch.setattr(audio.subprocess, "run", fake_run)
+    logs = []
+    assert audio.separate_vocals("song.mp3", str(tmp_path), logs.append) is None
+    assert seen["timeout"] == audio.DEMUCS_TIMEOUT_S["CPU"]
+    assert any("still running after" in m for m in logs)

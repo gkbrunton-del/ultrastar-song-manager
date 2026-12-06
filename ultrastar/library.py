@@ -10,7 +10,7 @@ import shutil
 from dataclasses import dataclass
 
 from .chart import read_header
-from .fileio import atomic_write
+from .fileio import atomic_write, decode_chart, encode_chart
 from .metadata import IMAGE_EXT, VIDEO_EXT, read_tags
 
 AUDIO_EXT = (".mp3", ".ogg", ".m4a", ".wav", ".flac", ".opus")
@@ -66,11 +66,7 @@ def date_added(folder):
     return float(st.st_ctime if os.name == "nt" else st.st_mtime)
 
 
-def _decode(raw):
-    try:
-        return raw.decode("utf-8-sig"), "utf-8"
-    except UnicodeDecodeError:
-        return raw.decode("cp1252", errors="replace"), "cp1252"
+_decode = decode_chart          # (text, "utf-8" / "cp1252"), lossless (fileio)
 
 
 def _is_chart_name(fn):
@@ -463,7 +459,7 @@ def _header_changed(chart, change):
             out.insert(at, f"#{k}:{v}")
     if new == tags:
         return None
-    return ("\n".join(out + lines[head:]) + "\n").encode(enc, errors="replace")
+    return encode_chart("\n".join(out + lines[head:]) + "\n", enc)
 
 
 def set_header_tag(chart, key, value):
@@ -512,17 +508,12 @@ def set_year_genre(entry, year="", genre=""):
             return tags
         _rewrite_header(entry.chart, change)
     elif entry.mp3:
-        import mutagen
-        f = mutagen.File(entry.mp3, easy=True)
-        if f is None:
-            raise OSError(f"can't write tags to {os.path.basename(entry.mp3)}")
-        if f.tags is None:
-            f.add_tags()
-        if "YEAR" in vals:
-            f["date"] = vals["YEAR"]
-        if "GENRE" in vals:
-            f["genre"] = vals["GENRE"]
-        f.save()
+        def change(f):
+            if "YEAR" in vals:
+                f["date"] = vals["YEAR"]
+            if "GENRE" in vals:
+                f["genre"] = vals["GENRE"]
+        save_tags(entry.mp3, change)
     else:
         raise OSError("the song has no chart or MP3 to store year/genre in")
     return vals
@@ -531,7 +522,9 @@ def set_year_genre(entry, year="", genre=""):
 # header tags that name a file in the song folder (UltraStar 1.1 adds AUDIO,
 # VOCALS and INSTRUMENTAL)
 FILE_TAGS = ("MP3", "AUDIO", "VOCALS", "INSTRUMENTAL", "COVER", "VIDEO", "BACKGROUND")
-AUDIO_EXTS = (".mp3", ".m4a", ".ogg", ".opus", ".flac")
+# audio files whose artist/title tags Rename updates (mutagen's easy tags:
+# not .wav)
+TAGGABLE_EXT = tuple(x for x in AUDIO_EXT if x != ".wav")
 
 
 def _song_charts(folder):
@@ -554,16 +547,49 @@ def _song_charts(folder):
     return out
 
 
-def _tag_audio(path, artist, title):
-    """Set the artist/title tags of an audio file (mutagen)."""
+def save_tags(path, change):
+    """Change an audio file's tags (change(mutagen easy file)) without
+    rewriting the file in place: mutagen saves into a copy beside it, which
+    then replaces the file in one step.  A failure part-way (or a failing
+    drive) leaves the music as it was."""
     import mutagen
-    f = mutagen.File(path, easy=True)
-    if f is None:
-        raise OSError("not an audio file mutagen can tag")
-    if f.tags is None:
-        f.add_tags()
-    f["artist"], f["title"] = artist, title
-    f.save()
+    folder, base = os.path.split(os.path.abspath(path))
+    tmp = os.path.join(folder, "~tagging_" + base)       # same extension: same format
+    shutil.copyfile(path, tmp)
+    try:
+        f = mutagen.File(tmp, easy=True)
+        if f is None:
+            raise OSError(f"{base} is not an audio file mutagen can tag")
+        if f.tags is None:
+            f.add_tags()
+        change(f)
+        f.save()
+        del f
+        with open(tmp, "rb") as fh:                       # checked: it reads back
+            if mutagen.File(fh) is None:
+                raise OSError(f"the tagged copy of {base} doesn't read back")
+        for i in range(10):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if i == 9:
+                    raise
+                import time
+                time.sleep(0.05 * (i + 1))
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _tag_audio(path, artist, title):
+    """Set the artist/title tags of an audio file (save_tags)."""
+    def change(f):
+        f["artist"], f["title"] = artist, title
+    save_tags(path, change)
 
 
 def rename_song(folder, artist, title, problems=None):
@@ -720,7 +746,7 @@ def rename_song(folder, artist, title, problems=None):
                       "the song was left as it was") from err
     # 3. the audio files' own tags (optional: a failure is only reported)
     for fn in os.listdir(dst):
-        if fn.lower().endswith(AUDIO_EXTS):
+        if fn.lower().endswith(TAGGABLE_EXT):
             try:
                 _tag_audio(os.path.join(dst, fn), artist, title)
             except Exception as err:            # noqa: BLE001 - reported, rename goes on

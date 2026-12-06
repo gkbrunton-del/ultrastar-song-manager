@@ -451,3 +451,34 @@ def test_settings_survive_a_broken_or_locked_file(tmp_path, monkeypatch):
     assert settings.get("library") == "C:/songs" and settings.get("lastfm_key") == "k"
     assert settings.get("issues") == {"x": "damaged mp3"} and theme.load_mode() == "light"
     assert [f for f in os.listdir(tmp_path) if f.endswith(".tmp")] == []
+
+
+# ---- desk check v1.1.0: L1, L2, D3 -------------------------------------------
+def test_mp3_tags_are_written_through_a_copy(tmp_path, monkeypatch):
+    """A tag write that fails part-way leaves the mp3 as it was (L1)."""
+    import pytest
+    mutagen = pytest.importorskip("mutagen")
+    p = tmp_path / "A - B.mp3"
+    data = (b"\xff\xfb\x90\x64" + b"\0" * 413) * 20
+    p.write_bytes(data)
+
+    def dies(f):
+        f["artist"] = "X"
+        raise OSError("drive gone")
+    with pytest.raises(OSError):
+        library.save_tags(str(p), dies)
+    assert p.read_bytes() == data and os.listdir(tmp_path) == ["A - B.mp3"]
+    library._tag_audio(str(p), "Oasis", "Wonderwall")
+    tags = mutagen.File(str(p), easy=True)
+    assert (tags["artist"], tags["title"]) == (["Oasis"], ["Wonderwall"])
+    assert os.listdir(tmp_path) == ["A - B.mp3"]
+
+
+def test_cp1252_bytes_with_no_meaning_survive_a_header_change(tmp_path):
+    """0x81/0x8D/0x8F/0x90/0x9D used to become '?' when the header was
+    rewritten (L2): now the chart comes back byte for byte."""
+    p = tmp_path / "c.txt"
+    raw = b"#TITLE:Caf\xe9 \x81\x9d\n#ARTIST:A\n#BPM:300\n: 0 1 1 \x8f\xe9\nE\n"
+    p.write_bytes(raw)
+    library.set_header_tag(str(p), "YEAR", "2001")
+    assert p.read_bytes() == raw.replace(b"#BPM:300\n", b"#BPM:300\n#YEAR:2001\n")

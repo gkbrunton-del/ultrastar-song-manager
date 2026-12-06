@@ -54,3 +54,45 @@ def keep_original(chart):
     with open(chart, "rb") as f:
         atomic_write(bak, f.read())
     return bak
+
+
+# ------------------------------------------------------------ chart text ---
+# CP1252 leaves five bytes undefined (0x81 0x8D 0x8F 0x90 0x9D).  Python's codec
+# raises on them, and errors="replace" turned them into U+FFFD, which was then
+# written back: a silent change.  This handler maps each to the C1 control
+# character with the same number, as Windows itself does, and back again, so a
+# CP1252 chart read and written again is byte for byte the same.
+def _c1_errors(err):
+    if isinstance(err, UnicodeDecodeError):
+        return chr(err.object[err.start]), err.start + 1
+    if isinstance(err, UnicodeEncodeError):
+        bad = err.object[err.start:err.end]
+        if all(0x80 <= ord(c) <= 0x9F for c in bad):
+            return bytes(ord(c) for c in bad), err.end
+        return b"?" * len(bad), err.end
+    raise err
+
+
+import codecs  # noqa: E402 - beside the handler it registers
+
+codecs.register_error("cp1252_c1", _c1_errors)
+CP1252_ERRORS = "cp1252_c1"
+
+
+def decode_chart(raw):
+    """Chart bytes -> (text, encoding): UTF-8 (a BOM is dropped), else CP1252
+    (Windows charts) with its undefined bytes kept (see _c1_errors)."""
+    try:
+        return raw.decode("utf-8-sig"), "utf-8"
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors=CP1252_ERRORS), "cp1252"
+
+
+def encode_chart(text, encoding):
+    """The reverse of decode_chart (same bytes back for an unchanged chart)."""
+    return text.encode(encoding, errors=CP1252_ERRORS if encoding == "cp1252" else "strict")
+
+
+def c1_count(text):
+    """How many characters are C1 controls (CP1252's undefined bytes)."""
+    return sum(0x80 <= ord(c) <= 0x9F for c in text)

@@ -6,9 +6,9 @@ No Tk here, so it is tested without a display."""
 import copy
 import math
 import os
-import shutil
 
 from .core import BEAT_NUM
+from .fileio import decode_chart
 
 KINDS = {":": "Normal", "*": "Golden", "F": "Freestyle", "R": "Rap", "G": "Golden rap"}
 UNDO_LIMIT = 300
@@ -47,10 +47,7 @@ class ChartDoc:
     def _load(self, path):
         with open(path, "rb") as f:
             raw = f.read()
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("cp1252", errors="replace")
+        text = decode_chart(raw)[0]
         pending_br = None
         self.bad_lines = []        # note lines that can't be read (M3)
         singer = 0                 # 0 = solo; 1 / 2 after a P1 / P2 line (duets)

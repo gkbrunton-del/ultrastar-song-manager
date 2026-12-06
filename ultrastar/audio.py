@@ -11,6 +11,11 @@ from .core import HOP, HOP_S
 from .gpu import _torch_cuda_status
 
 
+
+# Demucs runs as a subprocess; it is stopped after this long (seconds): on
+# the GPU a song takes well under a minute, on the CPU several minutes.
+DEMUCS_TIMEOUT_S = {"GPU": 30 * 60, "CPU": 2 * 60 * 60}
+
 def _demucs_error(r):
     """The lines of Demucs' output that say what went wrong, without its
     progress bars (which used to be all the log showed)."""
@@ -40,9 +45,15 @@ def separate_vocals(mp3, workdir, log):
         t0 = time.monotonic()
         cmd = [sys.executable, "-m", "demucs", "--two-stems=vocals", *extra,
                "-o", workdir, mp3]
+        limit = DEMUCS_TIMEOUT_S[label]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace")
+                               encoding="utf-8", errors="replace", timeout=limit)
+        except subprocess.TimeoutExpired:
+            # stuck (a driver hang, a damaged file): give up rather than wait forever
+            log(f"  Demucs on {label} was still running after {limit // 60} min - "
+                "stopped. Using full mix.")
+            return None
         except Exception as e:
             log(f"  Demucs could not start: {e}")
             return None

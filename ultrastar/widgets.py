@@ -2,6 +2,17 @@
 syntax, and hover tooltips (for a widget, or per row/column of a Treeview)."""
 
 
+LOG_KEEP = 5000      # lines a log box keeps (long batch sessions)
+
+
+def trim_log(text, keep=LOG_KEEP):
+    """Drop a Tk Text log's oldest lines once it holds more than keep (+10%),
+    so it doesn't grow without limit over a long session."""
+    lines = int(text.index("end-1c").split(".")[0])
+    if lines > keep + keep // 10:
+        text.delete("1.0", f"{lines - keep + 1}.0")
+
+
 def help_button(parent, title, text):
     """A small "?" button that shows `text` (fixed-width) in a window."""
     from tkinter import ttk

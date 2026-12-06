@@ -8,6 +8,7 @@ import shutil
 from . import batch
 from .library import song_name
 from .sources import songinfo, video
+from .widgets import trim_log
 from .worker import Job
 
 COLS = (("artist", "Artist", 170), ("title", "Title", 220), ("year", "Year", 54),
@@ -137,6 +138,7 @@ class DownloadsTab:
                "ok" if msg.startswith(("Finished", "Wrote", "Done")) else
                "muted" if msg.startswith("-" * 10) else ())
         self.logbox.insert("end", msg + "\n", tag)
+        trim_log(self.logbox)
         self.logbox.see("end")
 
     def item(self, key):

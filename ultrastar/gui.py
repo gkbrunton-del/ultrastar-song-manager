@@ -1,13 +1,14 @@
 """Tkinter main window."""
 import os
-import re
 import shutil
 import time
 
 from .core import DEFAULT_OUT, LANGS, Options
+from .library import song_name
 from .metadata import clean_title, guess_artist_title
 from .player import show_song_preview
 from .preview import find_reference, show_editor
+from .widgets import trim_log
 from .worker import Job
 
 
@@ -23,7 +24,7 @@ def expected_chart(out_dir, mp3, artist, title):
     title = clean_title(artist, title)
     if not artist or not title or not (out_dir or "").strip():
         return None
-    name = re.sub(r'[<>:"/\\|?*]', "_", f"{artist} - {title}")
+    name = song_name(artist, title)              # pipeline.song_folder's rule
     return os.path.join(out_dir.strip(), name, name + ".txt")
 
 
@@ -280,6 +281,7 @@ def build_editor(parent, root, app):
                "ok" if msg.startswith(("Finished", "Wrote")) else
                "muted" if msg.startswith("-" * 10) else ())
         logbox.insert("end", msg + "\n", tag)
+        trim_log(logbox)
         logbox.see("end")
         if job.running() and msg.strip() and not msg.startswith((" ", "-" * 10, "CUDA")):
             run["stage"] = msg.strip().splitlines()[0]

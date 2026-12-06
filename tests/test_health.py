@@ -157,3 +157,20 @@ def test_unreadable_note_lines_block_the_sort_fix(tmp_path):
     with pytest.raises(ValueError, match="can't be read"):
         health.fix(health.Problem(e.folder, "warning", "x", "sort", e.chart))
     assert ": x 4 1 ???" in open(e.chart, encoding="utf-8").read()
+
+
+def test_utf8_fix_says_when_bytes_have_no_cp1252_meaning(tmp_path):
+    """No silent change (L2): the fix keeps them and says so."""
+    e = song(tmp_path, chart=None, raw=b"#TITLE:Caf\xe9\x81\n#ARTIST:A\n#MP3:Oasis - "
+             b"Wonderwall.mp3\n#PREVIEWSTART:1\n#BPM:300\n#GAP:0\n: 0 4 1 a\nE\n")
+    p = next(p for p in health.check_song(e) if p.fix == "utf8")
+    assert "1 byte(s) with no CP1252 meaning" in health.fix(p)
+    assert "#TITLE:Caf\xe9\x81" in open(e.chart, encoding="utf-8").read()
+
+
+def test_a_missing_audio_file_named_by_any_file_tag_is_found(tmp_path):
+    """#AUDIO/#VOCALS/#INSTRUMENTAL are checked too (D3: library.FILE_TAGS)."""
+    e = song(tmp_path, chart=GOOD[:3] + ["#AUDIO:gone.mp3", "#VOCALS:v.mp3"] + GOOD[3:])
+    t = texts(health.check_song(e))
+    assert ("error", "#AUDIO names gone.mp3, which isn't there") in t
+    assert ("warning", "#VOCALS names v.mp3, which isn't there") in t

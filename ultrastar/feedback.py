@@ -30,7 +30,6 @@
 No Tk, no heavy imports."""
 import dataclasses
 import datetime as _dt
-import difflib
 import hashlib
 import json
 import os

@@ -903,3 +903,39 @@ def test_one_failed_song_does_not_stop_year_genre_or_covers(tmp_path, root, monk
     inv.find_missing_covers()
     assert (tmp_path / "C - Three" / "C - Three.jpg").exists()
     assert (tmp_path / "B - Two" / "B - Two.jpg").exists() and "A - One: no network" in errors[-1]
+
+
+def test_delete_forgets_the_known_issue_and_busy_list_is_built_once(tmp_path, root,
+                                                                     monkeypatch):
+    """L3: a later download into a folder of the same name starts clean.
+    L6: app.busy_folders() is asked once per action, not once per song."""
+    from tkinter import messagebox, ttk
+    ds = [song(tmp_path, n) for n in ("A - One", "B - Two", "C - Three")]
+    asked = []
+    app = make_app(root, tmp_path, busy_folders=lambda: asked.append(1) or set())
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    library.set_issue(str(ds[0]), "damaged mp3")
+    inv.table.checked = {str(d) for d in ds}
+    asked.clear()
+    inv._free(inv.checked(), "x")
+    inv._ok("write", inv.checked())
+    assert len(asked) == 2
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(library, "send_to_trash", lambda p: __import__("shutil").rmtree(p))
+    inv.delete_checked()
+    assert library.issue_of(str(ds[0])) == ""
+
+
+def test_log_boxes_keep_only_the_newest_lines(root):
+    import tkinter as tk
+
+    from ultrastar import widgets
+    t = tk.Text(root)
+    for i in range(130):
+        t.insert("end", f"line {i}\n")
+        widgets.trim_log(t, keep=100)
+    lines = t.get("1.0", "end-1c").splitlines()
+    assert len(lines) <= 110 and lines[-1] == "line 129"

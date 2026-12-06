@@ -426,15 +426,21 @@ class InventoryTab:
         es = self.chosen()
         return es[0] if len(es) == 1 else None
 
-    def busy(self, e):
+    def busy(self, e, folders=None):
         """Is the song queued or being generated/repaired right now?  Then its
-        files must not be written to from here."""
-        folders = getattr(self.app, "busy_folders", lambda: set())()
+        files must not be written to from here.  folders: app.busy_folders(),
+        when the caller asks about many songs (built once, not per song)."""
+        if folders is None:
+            folders = self.busy_folders()
         return os.path.normcase(os.path.abspath(e.folder)) in folders
+
+    def busy_folders(self):
+        return getattr(self.app, "busy_folders", lambda: set())()
 
     def _free(self, entries, what):
         """entries minus the busy ones (said in the status line)."""
-        free = [e for e in entries if not self.busy(e)]
+        busy = self.busy_folders()
+        free = [e for e in entries if not self.busy(e, busy)]
         self._left_out = len(entries) - len(free)
         if len(free) < len(entries):
             self.status.config(text=f"{len(entries) - len(free)} song(s) left out of {what}: "
@@ -445,10 +451,9 @@ class InventoryTab:
         if not es:
             return False
         e = es[0]
-        if need == "write":
-            return any(not self.busy(x) for x in es)
-        if need == "mp3":
-            return any(x.mp3 and not self.busy(x) for x in es)
+        if need in ("write", "mp3"):
+            busy = self.busy_folders()
+            return any((need == "write" or x.mp3) and not self.busy(x, busy) for x in es)
         return {"row": True, "chart": bool(e.chart), "playable": bool(e.chart and e.mp3)}[need]
 
     def update_buttons(self):
@@ -626,6 +631,8 @@ class InventoryTab:
         def done(_):
             self.status.config(text=f"{e.name} " + ("deleted" if permanent else
                                                     "moved to the Recycle Bin"))
+            # a later song in a folder of the same name starts with no issue
+            library.clear_issue(e.folder)
             self.refresh_folder(e.folder)
 
         def failed(err):
@@ -905,6 +912,8 @@ class InventoryTab:
         def done(got):
             failed, gone = got
             self.table.checked -= gone
+            for folder in gone:              # their known issues go with them
+                library.clear_issue(folder)
             self.status.config(text=f"{'Deleted' if permanent else 'Moved'} "
                                f"{len(todo) - len(failed)} song(s)"
                                + ("" if permanent else " to the Recycle Bin") +

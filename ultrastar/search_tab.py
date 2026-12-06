@@ -754,24 +754,35 @@ class SearchTab:
             self.status.config(text=f"Can't play the video: {e}")
 
     def add_to_generator(self):
-        """Songs already in the library -> the UltraStar Generator queue."""
+        """Songs already in the library -> the UltraStar Generator queue.
+        The song folders are read (and the one-off .bak copies made) in
+        app.run_bg, off the Tk thread."""
         from . import library
-        lib, n, missing = self.app.library(), 0, 0
-        for r in self.selected():
-            if r["own"] not in ("have", "maybe") or not r["own_name"] or not lib:
-                continue
-            e = library.read_song(os.path.join(lib, r["own_name"]))
-            if not e.mp3:
-                missing += 1
-                continue
-            if e.chart and not os.path.exists(e.chart + ".bak"):
-                import shutil
-                shutil.copyfile(e.chart, e.chart + ".bak")
-            n += bool(self.app.generate(e, show=False))
-        msg = f"Added {n} library song(s) to the UltraStar Generator queue"
-        if missing:
-            msg += f"; {missing} have no music (Inventory > Repair)"
-        self.status.config(text=msg + ". Songs not in the library need Add to Downloads.")
+        from .fileio import keep_original
+        lib = self.app.library()
+        names = [r["own_name"] for r in self.selected()
+                 if r["own"] in ("have", "maybe") and r["own_name"] and lib]
+
+        def work(report):
+            got, missing = [], 0
+            for name in names:
+                e = library.read_song(os.path.join(lib, name))
+                if not e.mp3:
+                    missing += 1
+                    continue
+                keep_original(e.chart)
+                got.append(e)
+            return got, missing
+
+        def done(res):
+            got, missing = res
+            n = sum(bool(self.app.generate(e, show=False)) for e in got)
+            msg = f"Added {n} library song(s) to the UltraStar Generator queue"
+            if missing:
+                msg += f"; {missing} have no music (Inventory > Repair)"
+            self.status.config(text=msg + ". Songs not in the library need Add to Downloads.")
+        self.app.run_bg(work, done, lambda err: self.status.config(
+            text=f"Couldn't add them: {err}"))
 
     def choose(self):
         sel = self.selected()

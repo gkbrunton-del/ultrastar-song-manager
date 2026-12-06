@@ -20,7 +20,6 @@ import re
 from dataclasses import dataclass
 
 SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
-FILE_TAGS = ("MP3", "COVER", "BACKGROUND", "VIDEO")
 LOW_CONFIDENCE = 65
 
 
@@ -39,10 +38,10 @@ class Problem:
 
 
 def _decode(raw):
-    try:
-        return raw.decode("utf-8-sig"), True
-    except UnicodeDecodeError:
-        return raw.decode("cp1252", errors="replace"), False
+    """-> (text, is UTF-8) (fileio.decode_chart)."""
+    from .fileio import decode_chart
+    text, enc = decode_chart(raw)
+    return text, enc == "utf-8"
 
 
 BLOCK = 4096
@@ -160,10 +159,12 @@ def _chart_problems(e, add):
             hdr.get("PREVIEWSTART") or hdr.get("MEDLEYSTARTBEAT")):
         add("info", "no #PREVIEWSTART / medley (song menu preview starts at the beginning)",
             "preview")
+    from .library import FILE_TAGS          # every tag that names a file (incl. #AUDIO...)
     for k in FILE_TAGS:
         v = hdr.get(k)
         if v and not os.path.isfile(os.path.join(e.folder, v)):
-            add("error" if k == "MP3" else "warning", f"#{k} names {v}, which isn't there")
+            add("error" if k in ("MP3", "AUDIO") else "warning",
+                f"#{k} names {v}, which isn't there")
     if bpm and e.mp3 and hdr.get("RELATIVE", "").lower() not in ("yes", "true", "1"):
         length = audio_length(e.mp3)
         end = gap / 1000 + max(a + l for a, l, _ in notes) * 15 / bpm
@@ -268,9 +269,15 @@ def fix(p):
             return "already UTF-8"
         lines = [ln for ln in text.splitlines() if not ln.upper().startswith("#ENCODING:")]
         make_backup(p.chart, "before converting to UTF-8")    # raises: no change
-        from .fileio import write_text
-        write_text(p.chart, "\n".join(lines) + "\n")
-        return "rewritten as UTF-8"
+        from .fileio import c1_count, write_text
+        text = "\n".join(lines) + "\n"
+        write_text(p.chart, text)
+        odd = c1_count(text)
+        # CP1252's undefined bytes have no letter to become: kept as the
+        # control characters Windows reads them as, and said so
+        return "rewritten as UTF-8" + (
+            f" ({odd} byte(s) with no CP1252 meaning kept as control characters; "
+            "the copy in Backups... has the original)" if odd else "")
     if p.fix == "sort":
         from .chartdoc import ChartDoc
         doc = ChartDoc(p.chart)                  # sorts the notes on load

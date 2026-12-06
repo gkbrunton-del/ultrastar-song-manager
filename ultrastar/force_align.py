@@ -149,7 +149,7 @@ def realign(words, vocals, lang="en", log=None, min_score=MIN_SCORE, min_move=MI
         if not got or got[0] is None:
             continue
         guessed += retime_guessed(ws, got, min_score)
-        w, (s1, _e1, score) = ws[0], got[0]
+        w, (s1, _end, score) = ws[0], got[0]
         if score < min_score or s1 - w.start < min_move:
             continue
         if only is not None and not only(w, got[0]):

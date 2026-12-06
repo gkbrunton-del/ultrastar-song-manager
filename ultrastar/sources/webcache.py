@@ -26,18 +26,20 @@ def _path(name):
     return os.path.join(folder(), name + ".json")
 
 
+def _read_file(p):
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def _load(name):
     p = _path(name)
     data = _mem.get(p)
     if data is None:
-        try:
-            with open(p, encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                data = {}
-        except (OSError, ValueError):
-            data = {}
-        _mem[p] = data
+        data = _mem[p] = _read_file(p)
     return data
 
 
@@ -53,15 +55,17 @@ def get(name, key, max_age=None):
 
 
 def put(name, key, value):
+    """Store a value.  The GUI and the worker process both write these files:
+    the file is read again just before writing (so what the other process
+    added since is kept) and replaced in one step from a temp file of its own."""
+    from ..fileio import atomic_write
     with _lock:
-        data = _load(name)
-        data[key] = {"time": time.time(), "value": value}
         p = _path(name)
+        data = _load(name)
+        data.update(_read_file(p))
+        data[key] = {"time": time.time(), "value": value}
         try:
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            tmp = p + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, p)
+            atomic_write(p, json.dumps(data, ensure_ascii=False).encode("utf-8"))
         except OSError:
             pass                          # a cache that can't be written is just slower
