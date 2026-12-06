@@ -1033,3 +1033,84 @@ def test_queue_plan_merges_repairs_and_skips_generate_for_new_music():
           Problem("/lib/gone", "error", "c", queue="cover")]
     plan = inventory_tab.queue_plan(ps, {a.folder: a, b.folder: b})
     assert plan == {"repair": [(a, ["video", "mp3"])], "cover": [b], "generate": [b]}
+
+
+def test_better_videos_lists_finds_and_queues_the_chosen(tmp_path, root, monkeypatch):
+    """Inventory > Better Video(s)...: rows for songs with a sharper match;
+    Replace Selected queues each on Song Downloads as Replace Video does."""
+    from tkinter import messagebox
+
+    from ultrastar import videocheck
+    for n in ("A - One", "B - Two"):
+        song(tmp_path, n)
+        (tmp_path / n / f"{n}.mp4").write_bytes(b"x")
+    song(tmp_path, "C - Novideo")
+    queued, asked = [], []
+    app, inv = _inventory(tmp_path, root, queue_repair=lambda e, need, url="": queued.append(
+        (e.name, need, url)) or 1)
+
+    def check(e):
+        if e.name == "A - One":
+            return videocheck.Result(e, height=360, better={
+                "url": "https://www.youtube.com/watch?v=new", "title": "A - One (Official "
+                "Video)", "channel": "A", "score": 90, "height": 1080})
+        return videocheck.Result(e, height=720, score=80, note="no better video found")
+    monkeypatch.setattr(videocheck, "check_song", check)
+    inv.table.check_all(True)
+    inv.update_buttons()
+    inv.buttons["Better Video(s)..."].invoke()
+    root.update()
+    bd = inv._better_dialog
+    assert [r.entry.name for r in bd.results.values()] == ["A - One"]
+    assert bd.tree.item("0", "values")[1:2] == ("360p",)
+    assert bd.tree.item("0", "values")[4:6] == ("1080p", "90 (now unknown)")
+    assert bd.status.cget("text") == ("Checked 2 song(s): 1 better video(s); 1 without a "
+                                      "video left to Repair")
+    assert bd.replace_btn.instate(["disabled"]) and bd.stop_btn.instate(["disabled"])
+    bd.tree.selection_set("0")
+    root.update()
+    assert bd.replace_btn.cget("text") == "Replace Selected (1)"
+    monkeypatch.setattr(messagebox, "askyesno", lambda t, msg, **k: asked.append(msg) or True)
+    bd.replace_btn.invoke()
+    assert "A - One: 360p -> 1080p" in asked[0]
+    assert queued == [("A - One", ["video"], "https://www.youtube.com/watch?v=new")]
+    assert bd.results == {} and bd.tree.get_children() == ()
+    bd.win.destroy()
+
+
+def test_better_videos_runs_in_the_background_and_stops(tmp_path, root, monkeypatch):
+    from ultrastar import videocheck
+    for n in ("A - One", "B - Two"):
+        song(tmp_path, n)
+        (tmp_path / n / f"{n}.mp4").write_bytes(b"x")
+    app, inv = _inventory(tmp_path, root)
+    jobs = []
+    app.run_bg = lambda fn, done, failed=None, progress=None: jobs.append((fn, done, progress))
+    monkeypatch.setattr(videocheck, "check_song", lambda e: videocheck.Result(e, height=480))
+    inv.better_videos([r["entry"] for r in inv.all_rows])
+    bd = inv._better_dialog
+    assert len(jobs) == 1 and not bd.stop_btn.instate(["disabled"])
+    fn, done, progress = jobs.pop()
+    bd.stop_btn.invoke()                          # before the worker starts: nothing checked
+    done(fn(progress))
+    assert bd.status.cget("text") == "Stopped after 0 of 2: 0 better video(s)"
+    bd.win.destroy()
+
+
+def test_health_check_offers_better_videos_for_its_songs(tmp_path, root, monkeypatch):
+    from ultrastar import videocheck
+    song(tmp_path, "A - One")
+    (tmp_path / "A - One" / "A - One.mp4").write_bytes(b"x")
+    song(tmp_path, "B - Two", chart=False)
+    app, inv = _inventory(tmp_path, root)
+    seen = []
+    monkeypatch.setattr(videocheck, "check_song",
+                        lambda e: seen.append(e.name) or videocheck.Result(e, height=480))
+    inv.health_btn.invoke()
+    root.update()
+    hd = inv._health_dialog
+    hd.video_btn.invoke()
+    root.update()
+    assert seen == ["A - One"]                    # B has no video: left to Repair
+    inv._better_dialog.win.destroy()
+    hd.win.destroy()

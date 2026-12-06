@@ -249,6 +249,7 @@ class InventoryTab:
             ("Find Cover(s)", self.cover_any, "n", "write"),
             ("Year/Genre", self.year_genre_any, "n", "write"),
             ("Repair...", self.repair_any, "n", "write"),
+            ("Better Video(s)...", self.better_videos, "n", "write"),
             ("Accuracy Report", self.accuracy_report, "n", "row"),
             ("Delete...", self.delete_any, "n", "write"),
         ]
@@ -887,6 +888,25 @@ class InventoryTab:
         added = sum(bool(self.app.queue_repair(e, need)) for e, need in jobs)
         self.status.config(text=f"Added {added} repair(s) to the Song Downloads queue; "
                            "press Start there.")
+
+    def better_videos(self, entries=None):
+        """Look on YouTube for a better video (as good a match, taller picture)
+        for the selected songs (videocheck.py); the results window queues the
+        ones you pick.  Songs without a video are left to Repair."""
+        from tkinter import messagebox
+        es = self._free(entries if entries is not None else self.chosen(),
+                        "Find Better Videos")
+        todo = [e for e in es if e.video]
+        if not todo:
+            self.status.config(text="None of these songs has a video to improve on "
+                               "(Repair downloads a missing one).")
+            return None
+        if len(todo) > 50 and not messagebox.askyesno(
+                "Find Better Videos", f"Search YouTube for {len(todo)} songs? That takes a "
+                "while (about 2-5 s a song; Stop ends it early).", parent=self.root):
+            return None
+        self._better_dialog = BetterVideoDialog(self, todo, no_video=len(es) - len(todo))
+        return self._better_dialog
 
     def delete_checked(self):
         from tkinter import messagebox
@@ -1579,6 +1599,10 @@ class HealthDialog:
         self.undo_btn.pack(side="right", padx=(0, 8))
         self.edit_btn = ttk.Button(bottom, text="Open in UltraStar File Editor", command=self.edit)
         self.edit_btn.pack(side="right", padx=(0, 8))
+        self.video_btn = ttk.Button(bottom, text="Better Videos...", command=self.better_videos)
+        self.video_btn.pack(side="right", padx=(0, 8))
+        Tooltip(self.video_btn, "Look on YouTube for a sharper video of these songs "
+                "(the selected rows' songs, or all listed) that matches as well.")
         self.tick_btn = ttk.Button(bottom, text="Select These Songs", command=self.tick)
         self.tick_btn.pack(side="right", padx=(0, 8))
         win.bind("<Escape>", lambda ev: win.destroy())
@@ -1631,6 +1655,11 @@ class HealthDialog:
         t.redraw()
         self.tab.update_buttons()
         self.tab.status.config(text=f"{len(folders)} song(s) from the Health Check selected")
+
+    def better_videos(self):
+        folders = {p.folder for p in self.chosen()}
+        return self.tab.better_videos([r["entry"] for r in self.tab.all_rows
+                                       if r["id"] in folders])
 
     def edit(self):
         sel = [self.problems[i] for i in self.tree.selection()]
@@ -1836,3 +1865,188 @@ class HealthDialog:
                 self.status.config(text=f"Undo failed: {err}")
                 self._buttons()
         self.app.run_bg(work, done, broke, progress=self._progress)
+
+
+def res_text(h):
+    return f"{h}p" if h else "?"
+
+
+class BetterVideoDialog:
+    """Inventory > Better Video(s)...: for each song, a YouTube video that
+    matches at least as well as the one it has and has a taller picture
+    (videocheck.py).  The search runs in the background, rows appear as they
+    are found; Stop ends it.  Tick rows and Replace Selected queues each on
+    Song Downloads (app.queue_repair(e, ["video"], url)), as Replace Video
+    does: #VIDEOGAP is set, the old video goes to the Recycle Bin."""
+
+    def __init__(self, tab, entries, no_video=0, check=None):
+        import threading
+        import tkinter as tk
+        from tkinter import ttk
+
+        from . import theme
+        self.tab, self.app, self.entries = tab, tab.app, entries
+        self.results, self.found, self.done_n = {}, 0, 0
+        self.stop_event = threading.Event()
+        self.running = True
+        self.no_video = no_video
+        self.check = check
+        self.win = win = tk.Toplevel(tab.root)
+        win.title("Better Videos")
+        win.transient(tab.root)
+        win.geometry("1100x480")
+        theme.dark_title_bar(win, theme.mode() == "dark")
+        f = ttk.Frame(win, padding=14)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, wraplength=1040, justify="left", text=(
+            "Videos on YouTube that match the song at least as well as the one you have, are "
+            "about as long as its music and have a sharper picture. Tick the ones you want and "
+            "press Replace Selected: they are downloaded on the Song Downloads tab, #VIDEOGAP "
+            "is set so they fit the music, and the old videos go to the Recycle Bin.")).pack(
+            fill="x")
+        box = ttk.Frame(f)
+        box.pack(fill="both", expand=True, pady=10)
+        cols = (("song", "Song", 220), ("now", "Now", 60), ("title", "Better video", 300),
+                ("channel", "Channel", 150), ("res", "Picture", 64), ("score", "Match", 110),
+                ("link", "Link", 230))
+        self.tree = ttk.Treeview(box, columns=[c[0] for c in cols], show="headings",
+                                 selectmode="extended")
+        for key, title, w in cols:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=w, stretch=key in ("title", "link"))
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        from .widgets import list_keys
+        list_keys(self.tree, on_change=self._buttons, on_activate=self.watch)
+        self.tree.bind("<<TreeviewSelect>>", lambda ev: self._buttons())
+        bottom = ttk.Frame(f)
+        bottom.pack(fill="x")
+        self.status = ttk.Label(bottom, text="", style="Status.TLabel")
+        self.status.pack(side="left")
+        ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
+        self.replace_btn = ttk.Button(bottom, text="Replace Selected", style="Accent.TButton",
+                                      command=self.replace)
+        self.replace_btn.pack(side="right", padx=(0, 8))
+        self.watch_btn = ttk.Button(bottom, text="Watch", command=self.watch)
+        self.watch_btn.pack(side="right", padx=(0, 8))
+        self.stop_btn = ttk.Button(bottom, text="Stop", command=self.stop)
+        self.stop_btn.pack(side="right", padx=(0, 8))
+        win.bind("<Escape>", lambda ev: self.close())
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        self._buttons()
+        self.start()
+
+    def start(self):
+        from . import videocheck
+        self.status.config(text=f"Searching YouTube: 0 of {len(self.entries)}")
+        self.app.run_bg(lambda report: videocheck.check_songs(
+            self.entries, report, self.stop_event, check=self.check),
+            self._finished, self._failed, progress=self._got)
+
+    def _alive(self):
+        try:
+            return bool(self.win.winfo_exists())
+        except Exception:
+            return False
+
+    def _got(self, r):
+        """One song checked (on the Tk thread)."""
+        if not self._alive():
+            return
+        self.done_n += 1
+        if r.better:
+            c = r.better
+            iid = str(len(self.results))
+            self.results[iid] = r
+            self.found += 1
+            now = "unknown" if r.score is None else str(r.score)
+            self.tree.insert("", "end", iid=iid, values=(
+                r.entry.name, res_text(r.height), c.get("title", ""), c.get("channel", ""),
+                res_text(c.get("height")), f"{c.get('score')} (now {now})", c.get("url", "")))
+        self.status.config(text=f"Searching YouTube: {self.done_n} of {len(self.entries)}, "
+                           f"{self.found} better video(s) found")
+        self._buttons()
+
+    def _finished(self, results):
+        self.running = False
+        if not self._alive():
+            return
+        stopped = self.stop_event.is_set() and len(results) < len(self.entries)
+        self.status.config(text=(f"Stopped after {len(results)} of {len(self.entries)}"
+                                 if stopped else f"Checked {len(results)} song(s)")
+                           + f": {self.found} better video(s)"
+                           + (f"; {self.no_video} without a video left to Repair"
+                              if self.no_video else ""))
+        self._buttons()
+
+    def _failed(self, err):
+        self.running = False
+        if self._alive():
+            self.status.config(text=f"Search failed: {err}")
+            self._buttons()
+
+    def stop(self):
+        self.stop_event.set()
+        if self._alive():
+            self.status.config(text="Stopping after this song...")
+            self.stop_btn.state(["disabled"])
+
+    def close(self):
+        self.stop_event.set()
+        self.win.destroy()
+
+    def chosen(self):
+        return [self.results[i] for i in self.tree.selection() if i in self.results]
+
+    def _buttons(self):
+        sel = self.chosen()
+        self.replace_btn.configure(text=f"Replace Selected ({len(sel)})" if sel
+                                   else "Replace Selected")
+        self.replace_btn.state(["!disabled"] if sel else ["disabled"])
+        self.watch_btn.state(["!disabled"] if len(sel) == 1 else ["disabled"])
+        self.stop_btn.state(["!disabled"] if self.running and not self.stop_event.is_set()
+                            else ["disabled"])
+
+    def watch(self):
+        sel = self.chosen()
+        if len(sel) == 1:
+            from .videoplayer import show_video
+            try:
+                show_video(self.app, sel[0].better["url"], sel[0].entry.name)
+            except Exception as e:              # noqa: BLE001 - shown to the user
+                self.status.config(text=f"Can't play the video: {e}")
+
+    def replace(self):
+        from tkinter import messagebox
+        sel = self.chosen()
+        if not sel:
+            return
+        busy = self.tab.busy_folders()
+        todo = [r for r in sel if not self.tab.busy(r.entry, busy)]
+        if not todo:
+            self.status.config(text="Those songs are queued or being worked on right now.")
+            return
+        names = "\n".join(f"{r.entry.name}: {res_text(r.height)} -> "
+                          f"{res_text(r.better['height'])}" for r in todo[:12])
+        if len(todo) > 12:
+            names += f"\n... and {len(todo) - 12} more"
+        if not messagebox.askyesno(
+                "Replace Videos", f"Download {len(todo)} new video(s) on the Song Downloads "
+                f"tab?\n\n{names}\n\nThe music and UltraStar files stay as they are; #VIDEOGAP "
+                "is set so each video fits the music; the old videos go to the Recycle Bin.",
+                icon="warning", default="no", parent=self.win):
+            return
+        added = 0
+        for r in todo:
+            added += bool(self.app.queue_repair(r.entry, ["video"], r.better["url"]))
+        gone = {id(r) for r in todo}
+        for iid, r in list(self.results.items()):
+            if id(r) in gone:
+                self.tree.delete(iid)
+                del self.results[iid]
+        self.status.config(text=f"Queued {added} new video(s) on Song Downloads; press Start "
+                           "there." + (f" {len(sel) - len(todo)} busy song(s) left out."
+                                       if len(sel) > len(todo) else ""))
+        self._buttons()
