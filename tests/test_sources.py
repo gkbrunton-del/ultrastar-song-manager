@@ -230,9 +230,30 @@ def test_other_download_errors_are_not_retried(monkeypatch):
             calls.append(url)
             raise DownloadError("ERROR: [youtube] abc: Video unavailable")
     monkeypatch.setattr(video, "_ydl", lambda opts=None: F(opts or {}))
-    with pytest.raises(video.DownloadFailed, match="Download failed: .*Video unavailable"):
+    with pytest.raises(video.DownloadFailed, match="(?s)won't play this video.*Video unavailable"):
         video.download("https://youtu.be/abc", "stem")
     assert len(calls) == 1
+
+
+def test_an_unavailable_video_says_so_without_colour_codes():
+    err = "\x1b[0;31mERROR:\x1b[0m [youtube] x: Video unavailable. This video is not available"
+    msg = video.explain_error(err)
+    first, *rest = msg.splitlines()
+    assert "\x1b" not in msg and "ERROR:" not in msg
+    assert "won't play" in first and "choose another video" in first
+    assert rest == ["  (yt-dlp said: [youtube] x: Video unavailable. "
+                    "This video is not available)"]
+
+
+def test_other_errors_lose_colour_codes_but_keep_their_words():
+    msg = video.explain_error("\x1b[0;31mERROR:\x1b[0m Requested format is not available")
+    assert msg == "Download failed: Requested format is not available"
+
+
+def test_yt_dlp_is_asked_for_no_colour():
+    pytest.importorskip("yt_dlp")
+    with video._ydl() as y:
+        assert y.params["color"] == {"stdout": "no_color", "stderr": "no_color"}
 
 
 def test_yt_dlp_messages_stay_out_of_the_terminal():

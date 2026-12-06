@@ -164,8 +164,21 @@ def process_item(item, log=print):
             raise RuntimeError("ffmpeg not found (winget install Gyan.FFmpeg)")
         status("Downloading")
         log(f"Downloading {url}")
-        path, info = video.download(url, os.path.join(work, "download"),
-                                    progress=status, ffmpeg=ffmpeg)
+        try:
+            path, info = video.download(url, os.path.join(work, "download"),
+                                        progress=status, ffmpeg=ffmpeg)
+        except video.DownloadFailed as e:
+            if not item["url"] or url == item["url"]:
+                raise
+            # the USDB chart's video won't download: the user's own link instead
+            why = (str(e).splitlines() or [type(e).__name__])[0]
+            log(f"  WARNING: the USDB chart's video can't be downloaded ({why}) - using "
+                "your link instead; the chart's timing may not fit it, check it in "
+                "Preview Song")
+            url, own_video = item["url"], False
+            log(f"Downloading {url}")
+            path, info = video.download(url, os.path.join(work, "download"),
+                                        progress=status, ffmpeg=ffmpeg)
         status("Extracting MP3")
         mp3 = audio_extract.extract_mp3(path, os.path.join(work, name + ".mp3"),
                                         artist, title, ffmpeg=ffmpeg)

@@ -250,6 +250,57 @@ def test_download_generates_when_not_on_usdb_or_no_login(tmp_path, monkeypatch):
     assert urls == ["https://youtu.be/aaaaaaaaaaa"] * 2
 
 
+def _fail_for(monkeypatch, urls, bad):
+    """video.download that fails like YouTube's 'Video unavailable' for `bad`."""
+    _fake_sources(monkeypatch, urls)
+    ok = batch.video.download
+
+    def download(url, stem, progress, ffmpeg):
+        if bad in url:
+            urls.append(url)
+            raise batch.video.DownloadFailed(
+                "YouTube won't play this video here (unavailable, removed or blocked "
+                "in your country) - choose another video for the song\n"
+                "  (yt-dlp said: [youtube] x: Video unavailable)")
+        return ok(url, stem, progress, ffmpeg)
+    monkeypatch.setattr(batch.video, "download", download)
+
+
+def test_a_usdb_video_that_wont_download_falls_back_to_the_link(tmp_path, monkeypatch):
+    # "Speak Now": the USDB chart's Topic video is blocked here, the picked one plays
+    from ultrastar.sources import usdb as usdb_mod
+    site = FakeSite()
+    real = usdb.Client
+    monkeypatch.setattr(usdb_mod, "Client",
+                        lambda login, **k: real(login, opener=site, sleep=lambda s: None))
+    credentials.save_login("usdb", "me", "pw", validated=True)
+    urls, logs = [], []
+    _fail_for(monkeypatch, urls, "6hzrDeceEKc")
+    monkeypatch.setattr(pipeline, "generate", lambda o, log: pytest.fail("must not generate"))
+    item = {"url": "https://www.youtube.com/watch?v=otherother1", "artist": "Oasis",
+            "title": "Wonderwall", "library": str(tmp_path), "key": 1, "generate": True,
+            "opts": Options(mp3=""), "use_usdb": True}
+    res = batch.process_item(item, logs.append)
+    assert urls == ["https://www.youtube.com/watch?v=6hzrDeceEKc", item["url"]]
+    warn = [m for m in logs if "WARNING: the USDB chart's video can't be downloaded" in m]
+    assert len(warn) == 1 and "won't play this video" in warn[0]
+    assert "using your link instead" in warn[0] and "Preview Song" in warn[0]
+    text = open(res, encoding="utf-8").read()                 # the USDB chart, our video
+    assert "#VIDEO:Oasis - Wonderwall.mp4" in text and "#VIDEOGAP:0" in text
+    assert os.path.isfile(os.path.join(tmp_path, "Oasis - Wonderwall", "Oasis - Wonderwall.mp4"))
+
+
+def test_a_failing_own_link_still_fails(tmp_path, monkeypatch):
+    urls = []
+    _fail_for(monkeypatch, urls, "aaaaaaaaaaa")
+    item = {"url": "https://youtu.be/aaaaaaaaaaa", "artist": "Blur", "title": "Song 2",
+            "library": str(tmp_path), "key": 1, "generate": False, "opts": None}
+    with pytest.raises(batch.video.DownloadFailed):
+        batch.process_item(item, lambda m: None)
+    assert urls == ["https://youtu.be/aaaaaaaaaaa"]             # tried once, no fallback
+    assert not os.path.exists(os.path.join(tmp_path, "Blur - Song 2"))
+
+
 
 def test_only_a_validated_login_counts():
     credentials.save_login("usdb", "me", "pw")                  # not checked yet

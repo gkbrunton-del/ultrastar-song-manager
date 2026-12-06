@@ -72,7 +72,8 @@ class _QuietLogger:
 def _ydl(opts=None):
     import yt_dlp
     base = {"quiet": True, "no_warnings": True, "noprogress": True,
-            "logger": _QuietLogger()}
+            "logger": _QuietLogger(),
+            "color": {"stdout": "no_color", "stderr": "no_color"}}
     base.update(opts or {})
     return yt_dlp.YoutubeDL(base)
 
@@ -89,12 +90,27 @@ def is_forbidden(err):
     return "403" in str(err) and "forbidden" in str(err).lower()
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def is_unavailable(text):
+    """YouTube won't play the video at all (not 'Requested format is not
+    available', which is a format problem)."""
+    t = str(text).lower()
+    return "video unavailable" in t or "video is not available" in t \
+        or "not available in your country" in t
+
+
 def explain_error(err):
     """A yt-dlp failure as a message that says what to do.  The first line is
     short: the Downloads tab shows it in the song's row."""
-    text = str(err).strip()
-    if text.startswith("ERROR: "):
-        text = text[len("ERROR: "):]
+    text = _ANSI.sub("", str(err)).strip()
+    if text.startswith("ERROR:"):
+        text = text[len("ERROR:"):].strip()
+    if is_unavailable(text):
+        return ("YouTube won't play this video here (unavailable, removed or blocked in "
+                "your country) - choose another video for the song\n"
+                f"  (yt-dlp said: {text})")
     if not is_forbidden(err):
         return f"Download failed: {text}"
     lines = ["YouTube refused the download (HTTP 403 Forbidden) - update yt-dlp and try again",

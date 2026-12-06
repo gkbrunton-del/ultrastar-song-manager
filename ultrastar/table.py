@@ -23,6 +23,9 @@ class Column:
     kind: str = "text"          # "text", "check" (tick/cross), "select" (checkbox)
                                 # or "score" (0-100, green / gold / red; blank = none)
     anchor: str = "w"
+    sort: str = ""              # row key to sort by instead of `key` (e.g. a timestamp
+                                # behind a date shown as text)
+    desc_first: bool = False    # the first click sorts high to low (newest first)
 
 
 def sort_key(value):
@@ -170,9 +173,14 @@ class Table:
         if self.on_select:
             self.on_select(self.selected_row())
 
+    def column(self, key):
+        return next((c for c in self.columns if c.key == key), None)
+
     def sort(self, key, desc=None):
         if desc is None:
-            desc = not self.sort_desc if key == self.sort_by else False
+            col = self.column(key)
+            desc = (not self.sort_desc if key == self.sort_by
+                    else bool(col and col.desc_first))
         self.sort_by, self.sort_desc = key, desc
         self._sort()
         if self.selected is not None:
@@ -181,7 +189,8 @@ class Table:
 
     def _sort(self):
         if self.sort_by:
-            k = self.sort_by
+            col = self.column(self.sort_by)
+            k = (col.sort if col and col.sort else self.sort_by)
             self.rows.sort(key=lambda r: (sort_key(r.get(k)),
                                           sort_key(r.get("artist")), sort_key(r.get("title"))),
                            reverse=self.sort_desc)

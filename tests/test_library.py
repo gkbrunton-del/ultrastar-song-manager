@@ -237,3 +237,23 @@ def test_quick_scan_leaves_the_mp3s_closed_and_fill_tags_finishes_it(tmp_path, m
     monkeypatch.setitem(library._disk, "loaded", False)              # next start: from disk,
     again = library.scan(str(tmp_path), tags=False)                  # tags already there
     assert opened == [] and again[1].year == "1995" and not again[1].tags_pending
+
+
+def test_date_added_is_when_the_song_folder_was_made(tmp_path, monkeypatch):
+    import time
+    d = make_song(tmp_path, "Oasis - Wonderwall")
+    e = library.read_song(str(d))
+    assert abs(e.added - time.time()) < 120 and e.added == library.date_added(str(d))
+    assert library.date_added(str(tmp_path / "gone")) == 0.0
+    # the files' own times don't count (yt-dlp dates a download by its upload day)
+    os.utime(d / "Oasis - Wonderwall.mp3", (1, 1))
+    assert library.date_added(str(d)) == e.added
+    # a scan cache from before dates were kept fills them in without a re-read
+    library.scan(str(tmp_path))
+    for _sig, entry, _meta in library._cache.values():
+        entry.added = 0.0
+    reads = []
+    real = library._read_song
+    monkeypatch.setattr(library, "_read_song",
+                        lambda folder, *a, **k: reads.append(folder) or real(folder, *a, **k))
+    assert library.scan(str(tmp_path))[0].added == e.added and reads == []

@@ -37,6 +37,8 @@ class SongEntry:
     duet: bool = False          # the chart has two singers (#P1/#P2)
     tags_pending: bool = False  # year/genre may still come from the mp3's tags
                                 # (scan(tags=False); fill_tags reads them)
+    added: float = 0.0          # when the song came into the library (date_added),
+                                # seconds since 1970; 0 = unknown
 
     @property
     def name(self):
@@ -45,6 +47,21 @@ class SongEntry:
     @property
     def missing(self):
         return [k for k in ("cover", "video", "mp3", "chart") if not getattr(self, k)]
+
+
+def date_added(folder):
+    """When a song folder came into the library: the folder's creation time
+    (Windows; st_birthtime where the system keeps one), else its modified
+    time.  Its files' own times don't tell: yt-dlp dates a download by the
+    video's upload day.  0.0 if the folder can't be read."""
+    try:
+        st = os.stat(folder)
+    except OSError:
+        return 0.0
+    born = getattr(st, "st_birthtime", None)
+    if born:
+        return float(born)
+    return float(st.st_ctime if os.name == "nt" else st.st_mtime)
 
 
 def _decode(raw):
@@ -115,6 +132,8 @@ def read_song(folder, issues=None, cached=False, tags=True):
     if hit is not None and hit[0] == sig and hit[2] == _meta_time(hit[1].chart):
         if tags and hit[1].tags_pending:
             _add_tags(hit[1])
+        if not hit[1].added:                 # cached before dates were kept
+            hit[1].added = date_added(folder)
         return dataclasses.replace(hit[1], issue=issue_of(folder, issues))
     e = _read_song(folder, files, issues, tags)
     if sig is not None:
@@ -144,7 +163,8 @@ def _read_song(folder, files, issues=None, tags=True):
         if h:
             chart, hdr = os.path.join(folder, f), h
             break
-    e = SongEntry(folder=folder, chart=chart, issue=issue_of(folder, issues))
+    e = SongEntry(folder=folder, chart=chart, issue=issue_of(folder, issues),
+                  added=date_added(folder))
     if " - " in name:
         f_artist, f_title = (s.strip() for s in name.split(" - ", 1))
     else:

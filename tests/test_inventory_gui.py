@@ -33,6 +33,21 @@ def test_show_missing_filters():
     assert not inventory_tab.matches(nocover, [], "Missing UltraStar file")
 
 
+def test_date_added_column_text_tip_and_filter():
+    e = library.SongEntry(folder="/lib/A - B", artist="A", title="B",
+                          added=1764930000.0)          # 2025-12-05, local time
+    r = inventory_tab.to_row(e)
+    assert r["added"] == inventory_tab.added_text(1764930000.0)
+    assert len(r["added"]) == 10 and r["added"].startswith("2025-12-0")
+    assert inventory_tab.cell_tip(r, "added").startswith("Added " + r["added"] + " ")
+    assert inventory_tab.matches(r, ["added=2025-12"])
+    assert not inventory_tab.matches(r, ["added=2026"])
+    unknown = inventory_tab.to_row(library.SongEntry(folder="/lib/C - D"))
+    assert unknown["added"] == "" and unknown["added_ts"] is None
+    assert inventory_tab.cell_tip(unknown, "added") == ""
+    assert inventory_tab.matches(unknown, ["added="])
+
+
 def test_sort_key_numbers_text_blanks():
     assert sorted(["b", "", "10", "A", "9"], key=sort_key) == ["9", "10", "A", "b", ""]
 
@@ -507,3 +522,27 @@ def test_replace_video_dialog_queues_the_picked_or_pasted_video(tmp_path, root, 
     assert queued[-1] == ("A - One", ["video"], "https://vimeo.com/12345")
     assert not inventory_tab.video_url_ok("not a link") and \
         inventory_tab.video_url_ok("https://youtu.be/xyz")
+
+
+def test_added_column_sorts_newest_first(tmp_path, root):
+    from tkinter import ttk
+    for n in ("A - Old", "B - New", "C - Middle"):
+        song(tmp_path, n)
+    app = make_app(root, tmp_path)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    root.update()
+    # same-day songs still sort by the time they came in, not by artist
+    times = {"A - Old": 1000.0, "B - New": 3000.0, "C - Middle": 2000.0}
+    for r in inv.all_rows:
+        r["added_ts"] = times[r["entry"].name]
+        r["added"] = "2026-12-05"
+    inv.refilter()
+    t = inv.table
+    x0, x1 = t._xs[[c.key for c in t.columns].index("added")]
+    t._click(types.SimpleNamespace(x=(x0 + x1) / 2, y=t.HEAD_H / 2))   # header click
+    assert [r["title"] for r in t.rows] == ["New", "Middle", "Old"]
+    t._click(types.SimpleNamespace(x=(x0 + x1) / 2, y=t.HEAD_H / 2))   # again: oldest first
+    assert [r["title"] for r in t.rows] == ["Old", "Middle", "New"]
