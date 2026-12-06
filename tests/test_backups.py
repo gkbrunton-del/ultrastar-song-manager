@@ -87,3 +87,24 @@ def test_header_change_makes_backup_but_not_when_nothing_changes(tmp_path):
     library.set_header_tag(p, "YEAR", "1999")
     [it] = backups.list_backups(p)
     assert "#YEAR" not in open(it["file"], encoding="utf-8").read()
+
+
+def test_failed_backup_raises_and_nothing_is_overwritten(tmp_path, monkeypatch):
+    """A backup that can't be made is no longer the same as 'unchanged':
+    restore, the editor and header changes leave the chart as it is."""
+    import pytest
+    p = _chart(tmp_path)
+    b = backups.make_backup(p, "old", now=_t(1))
+    open(p, "w", encoding="utf-8").write(CHART.replace("Hel", "Bye"))
+
+    def fail(*a, **k):
+        raise OSError("no space left")
+    monkeypatch.setattr(backups.shutil, "copy2", fail)
+    with pytest.raises(backups.BackupFailed):
+        backups.make_backup(p, "x")
+    with pytest.raises(backups.BackupFailed):
+        backups.restore(b, p)
+    doc = ChartDoc(p)
+    with pytest.raises(OSError):
+        doc.save()
+    assert "Bye" in open(p, encoding="utf-8").read()

@@ -5,7 +5,6 @@ gives Tk a modern Windows 11 look) when it is installed, and falls back to a
 hand-styled 'clam' theme otherwise, so the app still runs without it.
 The chosen mode (dark/light) is remembered in ~/.ultrastar_song_manager.json.
 """
-import json
 import os
 import shutil
 import sys
@@ -52,25 +51,15 @@ _state = {"mode": None}
 
 
 def load_mode():
-    try:
-        with open(SETTINGS, encoding="utf-8") as f:
-            m = json.load(f).get("theme")
-        return m if m in PALETTES else "dark"
-    except (OSError, ValueError, AttributeError):
-        return "dark"
+    from . import settings
+    m = settings.get("theme", path=SETTINGS)
+    return m if m in PALETTES else "dark"
 
 
 def save_mode(mode):
-    try:
-        data = {}
-        if os.path.isfile(SETTINGS):
-            with open(SETTINGS, encoding="utf-8") as f:
-                data = json.load(f)
-        data["theme"] = mode
-        with open(SETTINGS, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-    except (OSError, ValueError):
-        pass
+    """Remember the mode (settings.update: read-checked, written atomically)."""
+    from . import settings
+    settings.update({"theme": mode}, path=SETTINGS)
 
 
 def mode():

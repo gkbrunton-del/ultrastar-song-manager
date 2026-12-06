@@ -739,3 +739,33 @@ def test_ctrl_a_does_nothing_in_a_single_select_table(root):
     t.multi = False
     t.select_all()
     assert not t.checked
+
+
+def test_delete_on_a_drive_without_recycle_bin_asks_again(tmp_path, root, monkeypatch):
+    """No Recycle Bin (USB stick): the files would be gone for good, so Delete
+    asks a second time and only then deletes permanently."""
+    from tkinter import messagebox, ttk
+    d = song(tmp_path, "Oasis - Wonderwall")
+    app = make_app(root, tmp_path)
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    root.update()
+    inv.table.select(str(d))
+    answers, asked, trashed = [], [], []
+    monkeypatch.setattr(messagebox, "askyesno",
+                        lambda title, msg, **k: asked.append(msg) or answers.pop(0))
+    monkeypatch.setattr(library, "has_recycle_bin", lambda p: False)
+    monkeypatch.setattr(library, "send_to_trash",
+                        lambda p, permanent_ok=False: trashed.append((p, permanent_ok)))
+    answers[:] = [True, False]                     # yes to the bin, no to "for good"
+    inv.delete()
+    assert trashed == [] and "no Recycle Bin" in asked[-1]
+    answers[:] = [True, True]
+    inv.delete()
+    for _ in range(50):
+        root.update()
+        if trashed:
+            break
+    assert trashed == [(str(d), True)]

@@ -316,8 +316,8 @@ def write_txt(path, opts, notes, bpm, gap_ms, mp3_name, meta):
                 lines.append(f"- {(prev.b1 + n.b0) // 2}")
             lines.append(f"{n.kind} {n.b0} {n.b1 - n.b0} {n.pitch} {n.text}")
     lines.append("E")
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(lines) + "\n")
+    from .fileio import write_text           # in one step: never a cut-off chart
+    write_text(path, "\n".join(lines) + "\n")
 
 
 def read_header(path):

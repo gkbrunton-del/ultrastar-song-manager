@@ -263,9 +263,9 @@ def fix(p):
         if utf8:
             return "already UTF-8"
         lines = [ln for ln in text.splitlines() if not ln.upper().startswith("#ENCODING:")]
-        make_backup(p.chart, "before converting to UTF-8")
-        with open(p.chart, "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(lines) + "\n")
+        make_backup(p.chart, "before converting to UTF-8")    # raises: no change
+        from .fileio import write_text
+        write_text(p.chart, "\n".join(lines) + "\n")
         return "rewritten as UTF-8"
     if p.fix == "sort":
         from .chartdoc import ChartDoc

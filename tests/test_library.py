@@ -128,7 +128,8 @@ def test_rename_goes_on_when_the_mp3_cannot_be_tagged(tmp_path):
     problems = []
     new = library.rename_song(str(d), "A", "C", problems)
     assert os.path.isfile(os.path.join(new, "A - C.mp3"))
-    assert len(problems) == 1 and "A - B.mp3" in problems[0]
+    # tags are written after the rename (H4: files first), so the new name
+    assert len(problems) == 1 and "A - C.mp3" in problems[0]
 
 
 def test_rename_refuses_existing_song(tmp_path):
@@ -318,3 +319,135 @@ def test_date_added_is_when_the_song_folder_was_made(tmp_path, monkeypatch):
     monkeypatch.setattr(library, "_read_song",
                         lambda folder, *a, **k: reads.append(folder) or real(folder, *a, **k))
     assert library.scan(str(tmp_path))[0].added == e.added and reads == []
+
+
+# ---- data safety (desk check v1.1.0: H1, H3, H4, M4) ----------------------
+def _snapshot(folder):
+    """{relative path: bytes} of every file under folder."""
+    out = {}
+    for dp, _dn, fns in os.walk(folder):
+        for fn in fns:
+            p = os.path.join(dp, fn)
+            out[os.path.relpath(p, folder)] = open(p, "rb").read()
+    return out
+
+
+def test_rename_that_fails_half_way_puts_everything_back(tmp_path, monkeypatch):
+    """The folder can't be renamed (Explorer has it open): the files already
+    renamed get their old names back and no chart was rewritten."""
+    from ultrastar import backups
+    d = make_song(tmp_path, "Oasis - Wonderwall")
+    backups.make_backup(str(d / "Oasis - Wonderwall.txt"), "before Generate")
+    (d / "Oasis - Wonderwall.txt").write_text("\n".join(CHART + ["#x"]) + "\n")
+    before = _snapshot(d)
+    real = os.rename
+
+    def rename(a, b):
+        if os.path.normcase(os.path.normpath(a)) == os.path.normcase(str(d)):
+            raise PermissionError(32, "in use")
+        real(a, b)
+    monkeypatch.setattr(os, "rename", rename)
+    with __import__("pytest").raises(OSError, match="left as it was"):
+        library.rename_song(str(d), "Oasis", "Champagne Supernova")
+    assert _snapshot(d) == before
+    assert not (tmp_path / "Oasis - Champagne Supernova").exists()
+
+
+def test_rename_whose_chart_write_fails_undoes_the_renames(tmp_path, monkeypatch):
+    d = make_song(tmp_path, "A - B")
+    before = _snapshot(d)
+
+    def boom(path, data, retries=10):
+        raise OSError("disk gone")
+    monkeypatch.setattr(library, "atomic_write", boom)
+    with __import__("pytest").raises(OSError, match="left as it was"):
+        library.rename_song(str(d), "A", "C")
+    assert d.exists() and not (tmp_path / "A - C").exists()
+    snap = _snapshot(d)
+    assert {k: v for k, v in snap.items() if not k.startswith(".backups")} == before
+
+
+def test_rename_checks_first_and_changes_nothing_when_a_file_is_in_use(tmp_path,
+                                                                      monkeypatch):
+    d = make_song(tmp_path, "A - B")
+    before = _snapshot(d)
+
+    def locked(p):
+        if p.endswith(".mp3"):
+            raise PermissionError("A - B.mp3 is in use")
+    monkeypatch.setattr(library, "check_writable", locked)
+    with __import__("pytest").raises(PermissionError):
+        library.rename_song(str(d), "A", "C")
+    assert _snapshot(d) == before
+
+
+def test_header_change_is_not_written_when_the_backup_fails(tmp_path, monkeypatch):
+    from ultrastar import backups
+    d = make_song(tmp_path, "A - B")
+    chart = d / "A - B.txt"
+    before = chart.read_bytes()
+
+    def fail(*a, **k):
+        raise OSError("no space")
+    monkeypatch.setattr(backups.shutil, "copy2", fail)
+    with __import__("pytest").raises(backups.BackupFailed):
+        library.set_header_tag(str(chart), "YEAR", "2001")
+    assert chart.read_bytes() == before
+
+
+def test_header_change_is_written_in_one_step(tmp_path, monkeypatch):
+    """A write that dies part-way leaves the old chart, not a cut-off one."""
+    from ultrastar import fileio
+    d = make_song(tmp_path, "A - B")
+    chart = d / "A - B.txt"
+    before = chart.read_bytes()
+
+    def dies(src, dst):
+        raise OSError("drive gone")
+    monkeypatch.setattr(fileio.os, "replace", dies)
+    with __import__("pytest").raises(OSError):
+        library.set_header_tag(str(chart), "YEAR", "2001")
+    assert chart.read_bytes() == before
+    assert [f for f in os.listdir(d) if f.endswith(".tmp")] == []
+
+
+def test_no_recycle_bin_means_nothing_is_deleted(tmp_path, monkeypatch):
+    import pytest
+    if os.name != "nt":
+        pytest.skip("Windows Recycle Bin")
+    f = tmp_path / "keep.txt"
+    f.write_text("x")
+    monkeypatch.setattr(library, "has_recycle_bin", lambda p: False)
+    with pytest.raises(library.NoRecycleBin):
+        library.send_to_trash(str(f))
+    assert f.exists()
+    # Windows is asked to warn before deleting anything the bin can't take
+    assert library.TRASH_FLAGS & library.FOF_WANTNUKEWARNING
+    assert isinstance(library.has_recycle_bin(str(tmp_path)), bool)
+
+
+def test_settings_survive_a_broken_or_locked_file(tmp_path, monkeypatch):
+    p = tmp_path / "s.json"
+    monkeypatch.setattr(settings, "SETTINGS", str(p))
+    monkeypatch.setattr(theme, "SETTINGS", str(p))
+    settings.put("library", "C:/songs")
+    settings.put("issues", {"x": "damaged mp3"})
+    theme.save_mode("light")
+    # the file can't be read for now (another process has it): no write at all
+    real_open = open
+
+    def locked(path, *a, **k):
+        if os.path.normcase(str(path)) == os.path.normcase(str(p)):
+            raise PermissionError(13, "locked")
+        return real_open(path, *a, **k)
+    monkeypatch.setattr("builtins.open", locked)
+    assert settings.put("lastfm_key", "k") is False
+    monkeypatch.setattr("builtins.open", real_open)
+    assert settings.get("library") == "C:/songs" and settings.get("lastfm_key") is None
+    # a broken file (half written by an old version) is kept aside, never wiped
+    p.write_text('{"library": "C:/so')
+    assert settings.put("lastfm_key", "k") is True
+    assert (tmp_path / "s.json.broken").read_text().startswith('{"library"')
+    assert settings.get("library") == "C:/songs" and settings.get("lastfm_key") == "k"
+    assert settings.get("issues") == {"x": "damaged mp3"} and theme.load_mode() == "light"
+    assert [f for f in os.listdir(tmp_path) if f.endswith(".tmp")] == []

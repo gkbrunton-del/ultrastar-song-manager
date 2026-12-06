@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass
 
 from .chart import read_header
+from .fileio import atomic_write
 from .metadata import IMAGE_EXT, VIDEO_EXT, read_tags
 
 AUDIO_EXT = (".mp3", ".ogg", ".m4a", ".wav", ".flac", ".opus")
@@ -422,7 +423,20 @@ def issue_kinds(issue):
 # ------------------------------------------------------------- editing ---
 def _rewrite_header(chart, change, reason="before a header change"):
     """Apply change(dict of header tags) to a chart, keeping its encoding,
-    line order and every non-header line (a dated copy goes to .backups/)."""
+    line order and every non-header line.  A dated copy goes to .backups/
+    first (no copy, no change: backups.BackupFailed), and the chart is
+    replaced in one step (fileio.atomic_write)."""
+    data = _header_changed(chart, change)
+    if data is None:
+        return
+    from .backups import make_backup
+    make_backup(chart, reason)
+    atomic_write(chart, data)
+
+
+def _header_changed(chart, change):
+    """-> the chart's bytes with change() applied to its header, or None when
+    that changes nothing."""
     with open(chart, "rb") as f:
         text, enc = _decode(f.read())
     lines = text.splitlines()
@@ -447,11 +461,8 @@ def _rewrite_header(chart, change, reason="before a header change"):
                       len(out))
             out.insert(at, f"#{k}:{v}")
     if new == tags:
-        return
-    from .backups import make_backup
-    make_backup(chart, reason)
-    with open(chart, "w", encoding=enc, errors="replace", newline="\n") as f:
-        f.write("\n".join(out + lines[head:]) + "\n")
+        return None
+    return ("\n".join(out + lines[head:]) + "\n").encode(enc, errors="replace")
 
 
 def set_header_tag(chart, key, value):
@@ -599,66 +610,122 @@ def rename_song(folder, artist, title, problems=None):
                 return new + fn[len(old):]
         return fn
 
-    # 1. what the charts say
-    for chart in _song_charts(folder):
-        def change(tags):
-            tags["ARTIST"], tags["TITLE"] = artist, title
-            for k in FILE_TAGS:
-                if tags.get(k):
-                    tags[k] = renamed(tags[k])
-            return tags
-        _rewrite_header(chart, change, "before Rename")
-    # 2. the audio files' own tags
-    for fn in os.listdir(folder):
-        if fn.lower().endswith(AUDIO_EXTS):
-            try:
-                _tag_audio(os.path.join(folder, fn), artist, title)
-            except Exception as err:            # noqa: BLE001 - reported, rename goes on
-                problems.append(f"couldn't update the tags of {fn}: {err}")
-    # 3. backups and the generation snapshot, named after the chart
+    # Plan everything first: what to rename, and each chart / index file's
+    # new contents (in memory).  Then rename the files and the folder, and
+    # only then rewrite the charts; when a step fails, what was done is undone
+    # and the song is left as it was.
+    import json
     bdir = os.path.join(folder, ".backups")
-    if os.path.isdir(bdir):
-        idx = os.path.join(bdir, "index.json")
-        try:
-            import json
-            with open(idx, encoding="utf-8") as f:
-                items = json.load(f)
-            if isinstance(items, list):
-                for it in items:
-                    for k in ("file", "original"):
-                        if isinstance(it.get(k), str):
-                            it[k] = renamed(it[k])
-                with open(idx + ".part", "w", encoding="utf-8") as f:
-                    json.dump(items, f, indent=1)
-                os.replace(idx + ".part", idx)
-        except (OSError, ValueError):
-            pass
     snap = os.path.join(folder, SNAP_DIR)
-    if os.path.isdir(snap):
-        import json
-        for fn in os.listdir(snap):
-            if fn.lower().endswith(".json"):
-                p = os.path.join(snap, fn)
-                try:
-                    with open(p, encoding="utf-8") as f:
-                        meta = json.load(f)
-                    if isinstance(meta, dict) and isinstance(meta.get("chart"), str) \
-                            and renamed(meta["chart"]) != meta["chart"]:
-                        meta["chart"] = renamed(meta["chart"])
-                        with open(p, "w", encoding="utf-8") as f:
-                            json.dump(meta, f, indent=1)
-                except (OSError, ValueError):
-                    pass
+    moves = []                                   # (old path, new path)
     for d in (bdir, snap, folder):
         if not os.path.isdir(d):
             continue
         for fn in os.listdir(d):
             to = renamed(fn)
             if to != fn and os.path.isfile(os.path.join(d, fn)):
-                os.rename(os.path.join(d, fn), os.path.join(d, to))
-    # 4. the folder, and what the app remembers about it
+                moves.append((os.path.join(d, fn), os.path.join(d, to)))
+    rewrites = []                                # (old path, new bytes, reason or None)
+
+    def change(tags):
+        tags["ARTIST"], tags["TITLE"] = artist, title
+        for k in FILE_TAGS:
+            if tags.get(k):
+                tags[k] = renamed(tags[k])
+        return tags
+    for chart in _song_charts(folder):
+        data = _header_changed(chart, change)
+        if data is not None:
+            rewrites.append((chart, data, "before Rename"))
+    idx = os.path.join(bdir, "index.json")
+    try:
+        with open(idx, encoding="utf-8") as f:
+            items = json.load(f)
+        if isinstance(items, list):
+            for it in items:
+                for k in ("file", "original"):
+                    if isinstance(it.get(k), str):
+                        it[k] = renamed(it[k])
+            rewrites.insert(0, (idx, json.dumps(items, indent=1).encode("utf-8"), None))
+    except (OSError, ValueError):
+        pass
+    if os.path.isdir(snap):
+        for fn in os.listdir(snap):
+            if fn.lower().endswith(".json"):
+                p = os.path.join(snap, fn)
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        meta = json.load(f)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(meta, dict) and isinstance(meta.get("chart"), str) \
+                        and renamed(meta["chart"]) != meta["chart"]:
+                    meta["chart"] = renamed(meta["chart"])
+                    rewrites.insert(0, (p, json.dumps(meta, indent=1).encode("utf-8"), None))
+    # pre-flight: free names, files that can be written
+    for src, to in moves:
+        if os.path.exists(to) and os.path.normcase(to) != os.path.normcase(src):
+            raise FileExistsError(f'"{os.path.basename(to)}" already exists in the song '
+                                  "folder; nothing was changed")
+    for p in dict.fromkeys([m[0] for m in moves] + [r[0] for r in rewrites]):
+        check_writable(p)
+    originals = {}
+    for p, _data, _why in rewrites:
+        with open(p, "rb") as f:
+            originals[p] = f.read()
+
+    # 1. the files, then the folder
+    done = []
+
+    def undo():
+        for a, b in reversed(done):
+            try:
+                os.rename(b, a)
+            except OSError as err:
+                problems.append(f"couldn't rename {os.path.basename(b)} back: {err}")
+    steps = list(moves)
     if os.path.normpath(dst) != folder:
-        os.rename(folder, dst)
+        steps.append((folder, dst))
+    for src, to in steps:
+        try:
+            os.rename(src, to)
+        except OSError as err:
+            undo()
+            raise OSError(f"couldn't rename {os.path.basename(src)}: {err}; "
+                          "the song was left as it was") from err
+        done.append((src, to))
+    moved = dict(moves)
+
+    def now_at(p):
+        return os.path.join(dst, os.path.relpath(moved.get(p, p), folder))
+    # 2. what the charts and index files say (each chart backed up first)
+    from .backups import make_backup
+    written = []
+    try:
+        for p, data, why in rewrites:
+            q = now_at(p)
+            if why:
+                make_backup(q, why)
+            atomic_write(q, data)
+            written.append((q, originals[p]))
+    except OSError as err:
+        for q, orig in reversed(written):
+            try:
+                atomic_write(q, orig)
+            except OSError as e2:
+                problems.append(f"couldn't put {os.path.basename(q)} back: {e2}")
+        undo()
+        raise OSError(f"couldn't update {os.path.basename(p)}: {err}; "
+                      "the song was left as it was") from err
+    # 3. the audio files' own tags (optional: a failure is only reported)
+    for fn in os.listdir(dst):
+        if fn.lower().endswith(AUDIO_EXTS):
+            try:
+                _tag_audio(os.path.join(dst, fn), artist, title)
+            except Exception as err:            # noqa: BLE001 - reported, rename goes on
+                problems.append(f"couldn't update the tags of {fn}: {err}")
+    # 4. what the app remembers about the folder
+    if os.path.normpath(dst) != folder:
         issue = issue_of(folder)
         if issue:
             clear_issue(folder)
@@ -666,11 +733,68 @@ def rename_song(folder, artist, title, problems=None):
     return dst
 
 
-def send_to_trash(path):
+def check_writable(path):
+    """Raise PermissionError (with a plain message) when a file can't be
+    opened for writing: in use by another program, or read-only."""
+    try:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return
+    except OSError as err:
+        raise PermissionError(f"{os.path.basename(path)} is in use or read-only "
+                              f"({err.strerror}); close the program using it and try "
+                              "again. Nothing was changed.") from err
+    os.close(fd)
+
+
+class NoRecycleBin(OSError):
+    """The drive has no Recycle Bin (USB stick, network drive...): sending a
+    file "to the bin" there would delete it for good.  Ask the user first, then
+    call send_to_trash(..., permanent_ok=True) - or keep the file."""
+
+
+def has_recycle_bin(path):
+    """True if Windows keeps a Recycle Bin on path's drive (SHQueryRecycleBinW
+    answers S_OK for its root).  Removable, network and some virtual drives
+    have none.  Elsewhere (send2trash) always True."""
+    if os.name != "nt":
+        return True
+    import ctypes
+
+    class SHQUERYRBINFO(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_uint32), ("i64Size", ctypes.c_int64),
+                    ("i64NumItems", ctypes.c_int64)]
+    info = SHQUERYRBINFO(ctypes.sizeof(SHQUERYRBINFO), 0, 0)
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    try:
+        rc = ctypes.windll.shell32.SHQueryRecycleBinW(drive + os.sep, ctypes.byref(info))
+    except (OSError, AttributeError):
+        return False
+    return rc == 0
+
+
+# SHFileOperationW.  FOF_WANTNUKEWARNING makes Windows ask before it deletes
+# for good anything the bin can't take (bin full or switched off, a file too
+# big for it), even with FOF_NOCONFIRMATION.
+FO_DELETE = 3
+FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_WANTNUKEWARNING = \
+    0x4, 0x10, 0x40, 0x400, 0x4000
+TRASH_FLAGS = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+               | FOF_WANTNUKEWARNING)
+
+
+def send_to_trash(path, permanent_ok=False):
     """Move a file or folder to the Recycle Bin (Windows) or the desktop's
-    trash (send2trash, if installed).  Never deletes outright."""
+    trash (send2trash, if installed).  On a drive with no Recycle Bin this
+    raises NoRecycleBin and touches nothing, unless permanent_ok (the user
+    agreed to delete it for good); where the bin can't take something, Windows
+    itself asks first (FOF_WANTNUKEWARNING)."""
     path = os.path.abspath(path)
     if os.name == "nt":
+        if not permanent_ok and not has_recycle_bin(path):
+            raise NoRecycleBin(f"{os.path.splitdrive(path)[0] or 'This drive'} has no "
+                               f"Recycle Bin, so {os.path.basename(path)} would be "
+                               "deleted for good")
         import ctypes
         from ctypes import wintypes
 
@@ -680,10 +804,7 @@ def send_to_trash(path):
                         ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL),
                         ("hNameMappings", ctypes.c_void_p),
                         ("lpszProgressTitle", wintypes.LPCWSTR)]
-        FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI = \
-            3, 0x4, 0x10, 0x40, 0x400
-        op = SHFILEOPSTRUCTW(None, FO_DELETE, path + "\0", None,
-                             FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+        op = SHFILEOPSTRUCTW(None, FO_DELETE, path + "\0", None, TRASH_FLAGS,
                              False, None, None)
         rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
         if rc or op.fAnyOperationsAborted or os.path.exists(path):

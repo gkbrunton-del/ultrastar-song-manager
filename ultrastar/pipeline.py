@@ -232,6 +232,7 @@ def _backup(txt, log):
     """A dated copy of the chart about to be replaced (backups.py)."""
     from .backups import make_backup
     if os.path.isfile(txt):
+        # raises backups.BackupFailed: the old chart is then kept, not replaced
         b = make_backup(txt, "before Generate")
         if b:
             log(f"  previous chart backed up as .backups/{os.path.basename(b)}")

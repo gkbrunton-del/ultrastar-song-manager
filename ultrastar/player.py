@@ -514,6 +514,9 @@ class SongPreview:
             if self.pg:
                 try:
                     self.pg.mixer.music.stop()
+                    # SDL keeps the mp3 open until unloaded (Rename, Delete
+                    # and Repair of the song would fail on Windows)
+                    self.pg.mixer.music.unload()
                 except Exception:
                     pass
             if self.video is not None:

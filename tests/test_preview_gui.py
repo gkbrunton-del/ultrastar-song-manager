@@ -47,6 +47,9 @@ class FakeMusic:
     def stop(self):
         self.state = "stopped"
 
+    def unload(self):
+        self.calls.append(("unload",))
+
     def get_pos(self):
         return -1 if self.state == "ended" else self.ms
 
@@ -119,6 +122,7 @@ def test_playback_seek_pause_and_end(tmp_path, root, fake_pygame):
     assert m.calls[-1] == ("play", 0.0) and pw.playing
     pw.win.destroy()
     root.update()
+    assert m.calls[-1] == ("unload",)          # the mp3 isn't kept open (Rename/Delete)
 
 
 def test_space_with_focused_button_toggles_once(tmp_path, root, fake_pygame):

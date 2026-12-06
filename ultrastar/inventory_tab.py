@@ -575,6 +575,23 @@ class InventoryTab:
                                                lambda: self.refresh_folder(e.folder),
                                                busy=self.busy(e))
 
+    def confirm_no_bin(self, title, folders):
+        """Before sending folders to the bin: on a drive with no Recycle Bin
+        (USB stick, network drive) they would be deleted for good, so ask.
+        -> permanent_ok for send_to_trash (False: the bin is there), or None
+        when the user said no."""
+        from tkinter import messagebox
+        drives = sorted({os.path.splitdrive(os.path.abspath(f))[0] for f in folders})
+        nobin = [d for d in drives if not library.has_recycle_bin(d + os.sep)]
+        if not nobin:
+            return False
+        if messagebox.askyesno(
+                title, f"{', '.join(nobin)} has no Recycle Bin: the files would be deleted "
+                "for good, with no way to get them back.\n\nDelete them permanently?",
+                icon="warning", default="no", parent=self.root):
+            return True
+        return None
+
     def delete(self):
         from tkinter import messagebox
         e = self.entry()
@@ -592,8 +609,11 @@ class InventoryTab:
                 "Delete Song", f"Send the folder\n\n{e.name}\n\nand its {n} file(s) to the "
                 "Recycle Bin?", icon="warning", default="no", parent=self.root):
             return
+        permanent = self.confirm_no_bin("Delete Song", [e.folder])
+        if permanent is None:
+            return
         try:
-            library.send_to_trash(e.folder)
+            trash(e.folder, permanent)
         except Exception as err:
             messagebox.showerror("Delete Song", str(err), parent=self.root)
             return
@@ -823,10 +843,13 @@ class InventoryTab:
                 f"the Recycle Bin?\n\n{names}", icon="warning", default="no",
                 parent=self.root):
             return
+        permanent = self.confirm_no_bin("Delete Songs", [e.folder for e in todo])
+        if permanent is None:
+            return
         failed = []
         for e in todo:
             try:
-                library.send_to_trash(e.folder)
+                trash(e.folder, permanent)
             except Exception as err:
                 failed.append(f"{e.name}: {err}")
         self.table.checked -= {e.folder for e in todo if not os.path.exists(e.folder)}
@@ -875,6 +898,14 @@ class InventoryTab:
             self.status.config(text=f"Cover search failed: {err}")
             self.rescan(quiet=True)
         self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
+
+
+def trash(path, permanent=False):
+    """library.send_to_trash, with permanent_ok only when the user agreed."""
+    if permanent:
+        library.send_to_trash(path, permanent_ok=True)
+    else:
+        library.send_to_trash(path)
 
 
 def ask_fields(root, heading, fields, note=""):

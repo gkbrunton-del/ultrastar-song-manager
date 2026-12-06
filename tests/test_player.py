@@ -122,3 +122,25 @@ def test_paused_preview_is_not_redrawn_every_tick(tmp_path):
         w.close()
     finally:
         root.destroy()
+
+
+def test_closing_the_preview_lets_go_of_the_mp3(tmp_path):
+    """SDL keeps the mp3 open until unloaded: Rename/Delete/Repair would fail."""
+    import types
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        pytest.skip(f"no display: {e}")
+    root.withdraw()
+    try:
+        w = player.SongPreview(root, chart(tmp_path))
+        root.update()
+        calls = []
+        music = types.SimpleNamespace(stop=lambda: calls.append("stop"),
+                                      unload=lambda: calls.append("unload"))
+        w.pg = types.SimpleNamespace(mixer=types.SimpleNamespace(music=music))
+        w.close()
+        root.update()
+        assert calls == ["stop", "unload"]
+    finally:
+        root.destroy()

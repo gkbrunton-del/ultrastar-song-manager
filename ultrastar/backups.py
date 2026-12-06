@@ -19,6 +19,8 @@ import json
 import os
 import shutil
 
+from .fileio import atomic_write
+
 BACKUP_DIR = ".backups"
 INDEX = "index.json"
 KEEP = 10
@@ -74,10 +76,15 @@ def list_backups(path):
     return out
 
 
+class BackupFailed(OSError):
+    """The backup couldn't be made: don't overwrite the chart."""
+
+
 def make_backup(path, reason="", keep=KEEP, now=None):
     """Copy `path` into its .backups/ folder before it is overwritten.
-    -> the copy's path, or None (no file yet, or same as the newest copy).
-    Never raises: a failed backup is reported by returning None."""
+    -> the copy's path, or None when no copy is needed (no file yet, or the
+    same as the newest copy).  Raises BackupFailed when the copy can't be
+    made: the caller must then leave the chart as it is."""
     try:
         if not os.path.isfile(path):
             return None
@@ -107,17 +114,18 @@ def make_backup(path, reason="", keep=KEEP, now=None):
             items.remove(old)
         _write_index(path, items)
         return os.path.join(d, fn)
-    except OSError:
-        return None
+    except OSError as err:
+        raise BackupFailed(f"couldn't back up {os.path.basename(path)} ({err}); "
+                           "it was left unchanged") from err
 
 
 def restore(backup, path):
     """Put a backup back as the chart (the current chart is backed up first,
-    so a restore can itself be undone).  -> the backup of the current chart."""
+    so a restore can itself be undone; if that backup fails, nothing is
+    restored: BackupFailed).  -> the backup of the current chart."""
     cur = make_backup(path, "before restoring an older copy")
-    tmp = path + ".restore"
-    shutil.copyfile(backup, tmp)
-    os.replace(tmp, path)
+    with open(backup, "rb") as f:
+        atomic_write(path, f.read())
     return cur
 
 

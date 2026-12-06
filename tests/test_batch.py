@@ -143,7 +143,9 @@ def test_repair_replaces_damaged_music_and_missing_video_and_regenerates(tmp_pat
                                           "Annie - Girlfriend.txt", "Annie - Girlfriend.txt.bak"]
     chart = (folder / "Annie - Girlfriend.txt").read_text()
     assert "#MP3:Annie - Girlfriend.mp3" in chart and "#VIDEO:Annie - Girlfriend.mp4" in chart
-    assert library.issue_of(str(folder)) == ""
+    # the worker process never writes the settings file: the GUI clears the
+    # issue when it sees the repair finish (downloads_tab)
+    assert library.issue_of(str(folder)) == "damaged mp3"
     o = seen["opts"]
     assert o.mp3 == str(folder / "Annie - Girlfriend.mp3") and o.out_dir == str(tmp_path)
     assert (o.artist, o.title) == ("Annie", "Girlfriend") and res.endswith(".txt")
@@ -259,3 +261,40 @@ def test_new_video_for_the_old_music_gets_its_videogap(tmp_path, monkeypatch):
     batch.process_item(item, logs.append)
     assert "#VIDEOGAP:0\n" in chart.read_text()
     assert any("doesn't clearly match" in m for m in logs)
+
+
+def test_put_in_place_never_leaves_the_song_without_the_file(tmp_path, monkeypatch):
+    from ultrastar import library
+    folder = tmp_path / "A - B"
+    folder.mkdir()
+    old, dst = folder / "old.mp3", folder / "A - B.mp3"
+    old.write_bytes(b"old")
+    new = tmp_path / "work.mp3"
+    # the move to the folder fails: the old file is untouched
+    monkeypatch.setattr(batch.shutil, "move", lambda a, b: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(OSError):
+        batch.put_in_place(str(new), str(dst), [str(old)])
+    assert old.read_bytes() == b"old" and not dst.exists()
+    monkeypatch.undo()
+    # no Recycle Bin on the drive: the old file is kept aside, never deleted
+    monkeypatch.setattr(library, "send_to_trash",
+                        lambda p: (_ for _ in ()).throw(library.NoRecycleBin("no bin")))
+    new.write_bytes(b"new")
+    logs = []
+    batch.put_in_place(str(new), str(dst), [str(old)], logs.append)
+    assert dst.read_bytes() == b"new" and (folder / "old.mp3.replaced").read_bytes() == b"old"
+    assert any("kept as old.mp3.replaced" in m for m in logs)
+    # the last step fails: the old file comes back, the new one is kept beside it
+    (folder / "old.mp3.replaced").rename(old)
+    dst.unlink()
+    new.write_bytes(b"new")
+    real = os.replace
+
+    def replace(a, b):
+        if a.endswith(".new"):
+            raise PermissionError("locked")
+        real(a, b)
+    monkeypatch.setattr(batch.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        batch.put_in_place(str(new), str(dst), [str(old)], logs.append)
+    assert old.read_bytes() == b"old" and (folder / "A - B.mp3.new").read_bytes() == b"new"

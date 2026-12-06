@@ -15,6 +15,12 @@ def test_mode_is_remembered(tmp_path, monkeypatch):
     theme.save_mode("light")
     assert theme.load_mode() == "light"
     (tmp_path / "s.json").write_text("not json")
+    # a broken file is kept aside and this run's last good read stands in
+    assert theme.load_mode() == "light"
+    assert (tmp_path / "s.json.broken").read_text() == "not json"
+    from ultrastar import settings
+    settings._last_good.clear()                   # a fresh start: the default
+    (tmp_path / "s.json").write_text("not json")
     assert theme.load_mode() == "dark"
 
 
