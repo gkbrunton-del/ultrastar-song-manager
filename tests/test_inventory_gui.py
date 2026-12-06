@@ -939,3 +939,97 @@ def test_log_boxes_keep_only_the_newest_lines(root):
         widgets.trim_log(t, keep=100)
     lines = t.get("1.0", "end-1c").splitlines()
     assert len(lines) <= 110 and lines[-1] == "line 129"
+
+
+def test_health_fix_column_key_filter_and_undo_last_run(tmp_path, root, monkeypatch):
+    """The Fix column says what can be done; the key is in the row text (the
+    Inventory's health= filter finds one kind, also after a rescan); Undo Last
+    Fix Run puts the run's charts back."""
+    from tkinter import messagebox
+    d = song(tmp_path, "Oasis - Wonderwall")
+    chart = d / "Oasis - Wonderwall.txt"
+    chart.write_text("#TITLE:Wonderwall\n#ARTIST:Oasis\n#BPM:300\n#GAP:12 ms\n"
+                     ": 0 8 1 x\n: 4 2 1 y\n", encoding="utf-8")
+    before = chart.read_bytes()
+    song(tmp_path, "Blur - Song 2", chart=False)
+    app, inv = _inventory(tmp_path, root)
+    inv.health_btn.invoke()
+    root.update()
+    hd = inv._health_dialog
+    labels = {p.key: hd.tree.item(i, "values")[3] for i, p in hd.problems.items()}
+    assert labels["overlap"] == "Auto" and labels["gap"] == "Auto"
+    assert labels["noend"] == "Auto" and labels["nochart"] == "Generate"
+    assert any(hd.tree.item(i, "values")[2].startswith("[overlap] ") for i in hd.problems)
+    assert hd.undo_btn.instate(["disabled"])
+    assert hd.fix_btn.cget("text") == "Fix (4)" and hd.queue_btn.cget("text") == "Queue Fixes (1)"
+    inv.rescan()
+    root.update()
+    inv.query.set("health=overlap")
+    inv.refilter()
+    assert [r["title"] for r in inv.table.rows] == ["Wonderwall"]
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    hd.fix_btn.invoke()
+    root.update()
+    text = chart.read_text(encoding="utf-8")
+    assert ": 0 4 1 x" in text and "#GAP:12\n" in text and text.endswith("E\n")
+    assert not any(p.folder == str(d) for p in hd.problems.values())   # re-checked: all gone
+    assert hd.status.cget("text") == "Fixed 4"
+    assert inv.health_texts.get(str(d)) is None
+    assert not hd.undo_btn.instate(["disabled"])
+    hd.undo_btn.invoke()
+    root.update()
+    assert chart.read_bytes() == before
+    assert hd.status.cget("text") == "Put back 1 UltraStar file(s)"
+    assert any(p.key == "overlap" for p in hd.problems.values())
+    assert hd.undo_btn.instate(["disabled"])
+    hd.win.destroy()
+
+
+def test_health_queue_fixes_sends_songs_to_their_queues(tmp_path, root, monkeypatch):
+    from tkinter import messagebox
+
+    from ultrastar import health
+    song(tmp_path, "A - Nochart", chart=False)                     # Generate
+    rep = song(tmp_path, "B - Broken")                             # Repair: music + video
+    song(tmp_path, "C - Nocover", cover=False)
+    (tmp_path / "C - Nocover" / "C - Nocover.txt").write_text(
+        "#TITLE:Nocover\n#ARTIST:C\n#COVER:gone.jpg\n#BPM:300\n#PREVIEWSTART:1\n"
+        ": 0 1 1 x\nE\n", encoding="utf-8")                        # Find Cover
+    song(tmp_path, "D - Busy", chart=False)                        # left out: queued already
+    library.set_issue(str(rep), "damaged on disk: mp3, video")
+    repairs, asked = [], []
+    app, inv = _inventory(tmp_path, root, queue_repair=lambda e, need: repairs.append(
+        (e.name, need)) or 1, busy_folders=lambda: {os.path.normcase(os.path.abspath(
+            str(tmp_path / "D - Busy")))})
+    covers = []
+    monkeypatch.setattr(inv, "find_covers", lambda todo: covers.extend(e.name for e in todo))
+    monkeypatch.setattr(health, "looks_blank", lambda p: False)
+    inv.health_btn.invoke()
+    root.update()
+    hd = inv._health_dialog
+    assert hd.queue_btn.cget("text") == "Queue Fixes (4)"     # D counted, then left out
+    monkeypatch.setattr(messagebox, "askyesno", lambda t, msg, **k: asked.append(msg) or True)
+    hd.queue_btn.invoke()
+    root.update()
+    assert "Repair: 1 song(s)" in asked[0] and "Find Cover: 1 song(s)" in asked[0]
+    assert "Generate: 1 song(s)" in asked[0]
+    assert repairs == [("B - Broken", ["video", "mp3"])]
+    assert covers == ["C - Nocover"]
+    assert [e.name for e in app.generated] == ["A - Nochart"]
+    left = {p.name for p in hd.problems.values() if p.kind in ("repair", "cover", "generate")}
+    assert left == {"D - Busy"}
+    assert hd.status.cget("text") == "Queued: 1 repair(s), 1 cover search(es), 1 to generate"
+    hd.win.destroy()
+
+
+def test_queue_plan_merges_repairs_and_skips_generate_for_new_music():
+    from ultrastar.health import Problem
+    a, b = (library.SongEntry(folder=f"/lib/{n}") for n in ("A - B", "C - D"))
+    ps = [Problem(a.folder, "error", "x", queue="repair", need=("mp3",)),
+          Problem(a.folder, "error", "y", queue="repair", need=("video",)),
+          Problem(a.folder, "error", "z", queue="generate"),
+          Problem(b.folder, "error", "z", queue="generate"),
+          Problem(b.folder, "error", "c", queue="cover"),
+          Problem("/lib/gone", "error", "c", queue="cover")]
+    plan = inventory_tab.queue_plan(ps, {a.folder: a, b.folder: b})
+    assert plan == {"repair": [(a, ["video", "mp3"])], "cover": [b], "generate": [b]}
