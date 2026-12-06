@@ -27,6 +27,7 @@ class Word:
     prob: float = 1.0
     extra: bool = False     # sung but not in the lyrics (Whisper heard it)
     fill: bool = False      # added for wordless singing (fill.py), not heard as words
+    guessed: bool = False   # lyric word Whisper didn't hear: align_lyrics placed it
 
 
 @dataclass

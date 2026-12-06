@@ -133,7 +133,7 @@ def realign(words, vocals, lang="en", log=None, min_score=MIN_SCORE, min_move=MI
         if not w.extra:
             lines.setdefault(w.line, []).append(w)
     keys = sorted(lines, key=lambda k: lines[k][0].start)
-    moved = 0
+    moved = guessed = 0
     for li, k in enumerate(keys):
         ws = lines[k]
         lo = lines[keys[li - 1]][-1].end - PAD if li else 0.0
@@ -148,6 +148,7 @@ def realign(words, vocals, lang="en", log=None, min_score=MIN_SCORE, min_move=MI
             got = None
         if not got or got[0] is None:
             continue
+        guessed += retime_guessed(ws, got, min_score)
         w, (s1, _e1, score) = ws[0], got[0]
         if score < min_score or s1 - w.start < min_move:
             continue
@@ -170,5 +171,34 @@ def realign(words, vocals, lang="en", log=None, min_score=MIN_SCORE, min_move=MI
             if a.end > b.start:
                 a.end = b.start
     if log:
-        log(f"Forced alignment (wav2vec2): {moved} line starts moved later")
+        log(f"Forced alignment (wav2vec2): {moved} line starts moved later, "
+            f"{guessed} words Whisper didn't hear timed by the aligner")
     return moved
+
+
+def retime_guessed(ws, got, min_score=MIN_SCORE, max_move=1.5):
+    """Words of a line that Whisper never heard (`Word.guessed`: align_lyrics
+    spread them by letter count) start where the aligner hears them, when it
+    is confident (`min_score`), the move is at most `max_move` s and the word
+    stays between its neighbours.  The old end is kept unless the new start
+    passed it (the aligner's word ends fall short of held notes).
+    Replay, 36 new + 43 curated songs: word starts within 0.15 s +0.5 points
+    on both sets, pitch agreement unchanged (taking the aligner's ends too
+    gained +0.8 but cost 0.3 agreement).  `ws`: one line's words in order,
+    `got`: align_line's result for them.  -> number of words moved."""
+    k = 0
+    for j, w in enumerate(ws):
+        if not w.guessed or got[j] is None:
+            continue
+        a, b, sc = got[j]
+        if sc < min_score or abs(a - w.start) > max_move:
+            continue
+        lo = ws[j - 1].start + 0.05 if j else float("-inf")
+        hi = ws[j + 1].start - 0.05 if j + 1 < len(ws) else float("inf")
+        if not (lo <= a and b <= hi + 0.05):
+            continue
+        w.start, w.end = a, max(w.end, b, a + 0.08)
+        if j + 1 < len(ws):
+            w.end = min(w.end, max(ws[j + 1].start, a + 0.08))
+        k += 1
+    return k

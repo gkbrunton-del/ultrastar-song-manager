@@ -448,7 +448,8 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
         if s0 < ps + 0.02:
             s0 = max(pe, ps + 0.02)
             times[m] = (s0, max(e0, s0 + 0.08))
-    words = [Word(t, s, e, line=li) for (li, t), (s, e) in zip(toks, times)]
+    words = [Word(t, s, e, line=li, guessed=f is None)
+             for (li, t), (s, e), f in zip(toks, times, firm)]
     for before, w in extras:
         prev_line = toks[before - 1][0] if before > 0 else -1
         words.append(Word(w.text, w.start, w.end, line=prev_line + 0.5,

@@ -40,11 +40,10 @@ FILTER_HELP = help_text([(k, v[1]) for k, v in FIELDS.items()]) + \
 
 
 def needs_repair(e):
-    """What Repair would fetch again for a song: ['video', 'mp3']."""
-    need = [k for k in ("video", "mp3") if not getattr(e, k)]
-    if e.issue and "mp3" not in need:
-        need.append("mp3")
-    return need
+    """What Repair would fetch again for a song: ['video', 'mp3'] (missing,
+    or damaged: a known issue).  A damaged cover is Find Cover's job."""
+    bad = library.issue_kinds(e.issue)
+    return [k for k in ("video", "mp3") if not getattr(e, k) or k in bad]
 
 COLUMNS = [Column("sel", "", 36, kind="select"),
            Column("artist", "Artist", 150, stretch=2),
@@ -113,9 +112,11 @@ def cell_tip(row, key):
 
 
 def to_row(e):
+    bad = library.issue_kinds(e.issue)            # a damaged file counts as missing
     return {"id": e.folder, "artist": e.artist, "title": e.title, "year": e.year,
-            "genre": e.genre, "cover": bool(e.cover), "video": bool(e.video),
-            "mp3": bool(e.mp3) and not e.issue, "chart": bool(e.chart),
+            "genre": e.genre, "cover": bool(e.cover) and "cover" not in bad,
+            "video": bool(e.video) and "video" not in bad,
+            "mp3": bool(e.mp3) and "mp3" not in bad, "chart": bool(e.chart),
             "conf": e.confidence, "added": added_text(e.added),
             "added_ts": e.added or None, "entry": e}
 
@@ -147,6 +148,25 @@ def matches(row, words, show="All songs"):
         return False
     f = words if isinstance(words, Filter) else make_filter(words)
     return f.match(row)
+
+
+def sync_damage(entries, report):
+    """Remember the files a Health Check found blank on disk as each song's
+    known issue (the Inventory then lists it under Needs repair), and forget
+    such an issue once the files read fine again.  A run's "damaged mp3" is
+    kept unless the check found what is wrong.  -> True if anything changed."""
+    changed = False
+    for e in entries:
+        kinds = [p.damaged for p in report.get(e.folder, []) if p.damaged]
+        if kinds:
+            text = library.disk_damage_issue(kinds)
+            if e.issue != text:
+                library.set_issue(e.folder, text)
+                changed = True
+        elif (e.issue or "").startswith(library.DISK_DAMAGE):
+            library.clear_issue(e.folder)
+            changed = True
+    return changed
 
 
 class InventoryTab:
@@ -196,6 +216,9 @@ class InventoryTab:
         self.table.on_select = lambda row: self.update_buttons()
         self.table.on_menu = self.popup
         self.table.on_activate = lambda row: row and self.load()
+        # Delete key = the Delete... button (it asks first; Recycle Bin)
+        self.table.on_delete = lambda: (self.del_btn.instate(["!disabled"])
+                                        and self.delete_any())
         self.table.sort("artist", desc=False)
         self.table.head_tips = HEAD_TIPS
         self.table.cell_tip = cell_tip
@@ -331,6 +354,8 @@ class InventoryTab:
             for r in self.all_rows:
                 ps = report.get(r["id"], [])
                 r["health"] = "; ".join(f"{p.severity}: {p.text}" for p in ps)
+            if sync_damage(entries, report):
+                self.rescan(quiet=True)       # damaged files now count as missing
             self._health_dialog = HealthDialog(self, report)
 
         def failed(err):
@@ -437,11 +462,16 @@ class InventoryTab:
             self.update_buttons()
         m = self.menu
         m.delete(0, "end")
+        m.add_command(label="Select All", accelerator="Ctrl+A",
+                      command=self.table.select_all)
+        m.add_separator()
+        keys = {"Load in Generator": "Enter", "Delete...": "Del"}
         for text, cmd, _many, _need in self.actions:
             if text is None:
                 m.add_separator()
             else:
-                m.add_command(label=text, command=cmd, state="disabled" if
+                m.add_command(label=text, command=cmd, accelerator=keys.get(text, ""),
+                              state="disabled" if
                               self.buttons[text].instate(["disabled"]) else "normal")
         try:
             m.tk_popup(event.x_root, event.y_root)
@@ -525,15 +555,17 @@ class InventoryTab:
             return
         if not messagebox.askyesno(
                 "Rename Song", f"Rename\n\n{e.name}\n\nto\n\n{new}\n\nThis renames the folder "
-                "and its files and updates the chart's Artist/Title.", icon="warning",
+                "and its files, and updates the Artist/Title and file names inside every "
+                "chart and the MP3's own tags.", icon="warning",
                 default="no", parent=self.root):
             return
+        problems = []
         try:
-            dst = library.rename_song(e.folder, artist, title)
+            dst = library.rename_song(e.folder, artist, title, problems)
         except Exception as err:
             messagebox.showerror("Rename Song", f"Couldn't rename: {err}", parent=self.root)
             return
-        self.status.config(text=f"Renamed to {new}")
+        self.status.config(text=f"Renamed to {new}" + (f" ({problems[0]})" if problems else ""))
         self.refresh_folder(e.folder, dst)
 
     def backups(self):
@@ -688,7 +720,26 @@ class InventoryTab:
         """Generate charts for the ticked songs, one after another, with the
         UltraStar Generator tab's settings."""
         from tkinter import messagebox
-        todo = [e for e in self._free(self.checked(), "Generate") if e.mp3]
+
+        from .health import looks_blank
+        todo = [e for e in self._free(self.checked(), "Generate")
+                if e.mp3 and "mp3" not in library.issue_kinds(e.issue)]
+        # a blank (damaged) mp3 would only stop its run: leave it out, for Repair
+        blank = [e for e in todo if looks_blank(e.mp3)]
+        for e in blank:
+            library.set_issue(e.folder, library.disk_damage_issue(
+                ["mp3"] + [k for k in library.issue_kinds(e.issue) if k != "mp3"]))
+        if blank:
+            todo = [e for e in todo if e not in blank]
+            self.rescan(quiet=True)
+            messagebox.showwarning(
+                "Generate UltraStar Files",
+                f"{len(blank)} of the ticked songs have a damaged mp3 (most of the file is "
+                "blank on disk) and were left out:\n\n"
+                + "\n".join(e.name for e in blank[:10])
+                + (f"\n... and {len(blank) - 10} more" if len(blank) > 10 else "")
+                + "\n\nShow 'Needs repair' and Repair them to download the music again "
+                "(Health Check finds every damaged file in the library).", parent=self.root)
         if not todo:
             self.status.config(text="None of the ticked songs has music to generate from.")
             return
@@ -791,7 +842,8 @@ class InventoryTab:
         from tkinter import messagebox
 
         from .sources import cover
-        todo = [e for e in self._free(self.checked(), "Find Covers") if not e.cover]
+        todo = [e for e in self._free(self.checked(), "Find Covers")
+                if not e.cover or "cover" in library.issue_kinds(e.issue)]
         if not todo:
             self.status.config(text="Every ticked song already has a cover.")
             return
@@ -933,7 +985,8 @@ class ReplaceVideoDialog:
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, stretch=key in ("title", "why"))
         self.tree.pack(fill="both", expand=True, pady=(10, 0))
-        self.tree.bind("<Double-1>", lambda e: self.use())
+        from .widgets import list_keys
+        list_keys(self.tree, on_activate=self.use)          # Enter / double-click
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.link.set(""))
         row = ttk.Frame(f)
         row.pack(fill="x", pady=(8, 0))
@@ -949,6 +1002,7 @@ class ReplaceVideoDialog:
                    command=self.use).pack(side="left")
         ttk.Button(b, text="Watch", command=self.watch).pack(side="left", padx=(8, 0))
         ttk.Button(b, text="Cancel", command=w.destroy).pack(side="right")
+        w.bind("<Escape>", lambda e: w.destroy())
         self.search()
 
     def search(self):
@@ -1196,7 +1250,8 @@ class BackupDialog:
             when = backups.describe(dict(it, reason="")) if it["time"] else ""
             self.tree.insert("", "end", iid=str(i), values=(when, it.get("reason", "")))
         self.tree.bind("<<TreeviewSelect>>", lambda ev: self._buttons())
-        self.tree.bind("<Double-1>", lambda ev: self.view())
+        from .widgets import list_keys
+        list_keys(self.tree, on_activate=self.view)         # Enter / double-click
         bottom = ttk.Frame(f)
         bottom.pack(fill="x")
         self.status = ttk.Label(bottom, text=("The song is queued or being generated: "
@@ -1299,9 +1354,12 @@ class HealthDialog:
         sb.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="both", expand=True)
         self.problems = {}
+        self.fixing = False
         self.fill()
         self.tree.bind("<<TreeviewSelect>>", lambda ev: self._buttons())
-        self.tree.bind("<Double-1>", lambda ev: self.edit())
+        # Ctrl+A selects every problem (Fix then fixes them all), Enter / double-click opens one
+        from .widgets import list_keys
+        list_keys(self.tree, on_change=self._buttons, on_activate=self.edit)
         bottom = ttk.Frame(f)
         bottom.pack(fill="x")
         self.status = ttk.Label(bottom, text="", style="Status.TLabel")
@@ -1337,7 +1395,7 @@ class HealthDialog:
         pool = sel or list(self.problems.values())
         fixable = [p for p in pool if p.fix]
         self.fix_btn.configure(text=f"Fix ({len(fixable)})" if fixable else "Fix")
-        self.fix_btn.state(["!disabled"] if fixable else ["disabled"])
+        self.fix_btn.state(["!disabled"] if fixable and not self.fixing else ["disabled"])
         self.edit_btn.state(["!disabled"] if len(sel) == 1 and sel[0].chart
                             else ["disabled"])
         self.tick_btn.configure(text="Select These Songs" if sel else "Select All These Songs")
@@ -1363,7 +1421,7 @@ class HealthDialog:
         from types import SimpleNamespace
         todo = [p for p in self.chosen()
                 if p.fix and not self.tab.busy(SimpleNamespace(folder=p.folder))]
-        if not todo:
+        if not todo or self.fixing:
             return
         kinds = sorted({p.text.split(" (")[0] for p in todo})
         if not messagebox.askyesno(
@@ -1371,20 +1429,50 @@ class HealthDialog:
                 "\n\nEach chart is backed up first (Inventory > Backups...).",
                 parent=self.win):
             return
-        done, failed = 0, []
-        for p in todo:
-            try:
-                health.fix(p)
-                done += 1
-                self.report[p.folder].remove(p)
-                if not self.report[p.folder]:
-                    del self.report[p.folder]
-            except Exception as err:
-                failed.append(f"{p.name}: {err}")
-        self.fill()
-        self.head.config(text=health.summary(self.report))
-        self.status.config(text=f"Fixed {done}" + (f", {len(failed)} failed" if failed else ""))
-        if failed:
-            messagebox.showerror("Fix Problems", "\n".join(failed[:15]), parent=self.win)
-        self._buttons()
-        self.tab.rescan(quiet=True)
+        # off the window's thread: each fix backs a chart up and rewrites it
+        # (hundreds of them on a USB drive took long enough for "Not Responding")
+        self.fix_btn.state(["disabled"])
+        self.fixing = True
+
+        def work(report):
+            fixed, failed = [], []
+            for i, p in enumerate(todo, 1):
+                report(f"Fixing {i} of {len(todo)}: {p.name}")
+                try:
+                    health.fix(p)
+                    fixed.append(p)
+                except Exception as err:
+                    failed.append(f"{p.name}: {err}")
+            return fixed, failed
+
+        def done(result):
+            self.fixing = False
+            fixed, failed = result
+            for p in fixed:
+                ps = self.report.get(p.folder, [])
+                if p in ps:
+                    ps.remove(p)
+                if not ps:
+                    self.report.pop(p.folder, None)
+            self.tab.rescan(quiet=True)
+            if not self.win.winfo_exists():
+                return
+            self.fill()
+            self.head.config(text=health.summary(self.report))
+            self.status.config(text=f"Fixed {len(fixed)}"
+                               + (f", {len(failed)} failed" if failed else ""))
+            if failed:
+                messagebox.showerror("Fix Problems", "\n".join(failed[:15]), parent=self.win)
+            self._buttons()
+
+        def broke(err):
+            self.fixing = False
+            self.tab.rescan(quiet=True)
+            if self.win.winfo_exists():
+                self.status.config(text=f"Fix failed: {err}")
+                self._buttons()
+
+        def progress(text):
+            if self.win.winfo_exists():
+                self.status.config(text=text)
+        self.app.run_bg(work, done, broke, progress=progress)

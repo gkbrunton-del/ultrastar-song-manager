@@ -131,8 +131,12 @@ def load_audio(path, sr, log=print, ffmpeg=None):
     log(f"  The mp3 {why} with the normal decoder - trying ffmpeg...")
     alt = _ffmpeg_load(path, sr, ffmpeg)
     if alt is not None and len(alt) > (len(y) if y is not None else 0):
-        log(f"  ffmpeg decoded {len(alt) / sr:.0f} s - the file has a damaged spot, "
-            "but the song can be used")
+        got = len(alt) / sr
+        if want and got < 0.8 * want:
+            log(f"  ffmpeg decoded only {got:.0f} s of {want:.0f} s")
+        else:
+            log(f"  ffmpeg decoded {got:.0f} s - the file has a damaged spot, "
+                "but the song can be used")
         return alt, True
     if alt is None:
         log("  (ffmpeg isn't available to try: winget install Gyan.FFmpeg)")

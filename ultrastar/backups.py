@@ -58,7 +58,9 @@ def list_backups(path):
         f = os.path.join(d, it.get("file", ""))
         if it.get("original", "").lower() == name and os.path.isfile(f):
             out.append(dict(it, file=f))
-    known = {os.path.normcase(x["file"]) for x in out}
+    # copies the index has (of this chart or another: "X.txt.orig" copies
+    # start with "X.txt." too) aren't guessed at below
+    known = {os.path.normcase(os.path.join(d, it.get("file", ""))) for it in _read_index(path)}
     try:                                       # copies the index lost track of
         for fn in os.listdir(d):
             f = os.path.join(d, fn)

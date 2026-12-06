@@ -295,3 +295,33 @@ def test_listenbrainz_asks_for_a_token_checks_it_and_then_searches(ms, monkeypat
     t.source.set(next(s[0] for s in search_tab.SOURCES if s[1] == "lf_tag"))
     t.source_changed()
     assert t.key_btn.cget("text") == "Last.fm key..."
+
+
+def press(root, widget, key):
+    """Type a key into a widget (the window has to be shown to take focus)."""
+    top = widget
+    while top.master is not root:
+        top = top.master
+    if not top.winfo_manager():
+        top.pack(fill="both", expand=True)
+    root.deiconify()
+    widget.focus_force()
+    root.update()
+    widget.event_generate(key, when="now")
+    root.update()
+
+
+def test_ctrl_a_selects_the_whole_list_and_enter_watches(ms, monkeypatch):
+    t = ms.tab
+    t.background.set(False)
+    t.search()
+    press(ms.root, t.tree, "<Control-a>")
+    assert len(t.tree.selection()) == len(t.rows) == 3
+    assert str(t.add_btn.cget("state")) == "normal"
+    played = []
+    monkeypatch.setattr(t, "play", lambda cand, name: played.append(name))
+    r = t.rows[1]
+    t.tree.selection_set(str(r["key"]))
+    assert pump(ms.root, lambda: r["match"])
+    press(ms.root, t.tree, "<Return>")
+    assert played == ["Blur - Song 2"]

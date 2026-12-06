@@ -508,3 +508,12 @@ def test_second_listen_line_start_a_little_off_its_window_is_kept():
            Word("touched", 14.6, 15.0, prob=0.0), Word("it", 15.1, 15.3, prob=0.0)]
     words = align.align_lyrics(lyr, asr, None, 20.0, windows=win)
     assert next(w for w in words if w.text == "You").start == pytest.approx(14.3)
+
+
+def test_align_marks_the_lyric_words_whisper_did_not_hear():
+    act = mask(20, (5, 12), (13, 15))
+    asr = [Word("world", 6.0, 6.4), Word("foo", 6.5, 6.9), Word("bar", 10.0, 10.4)]
+    words = align.align_lyrics([["hello", "world", "foo"], ["bar", "baz"]], asr, act, 20.0)
+    by = {w.text: w for w in words}
+    assert by["hello"].guessed and by["baz"].guessed
+    assert not by["world"].guessed and not by["bar"].guessed

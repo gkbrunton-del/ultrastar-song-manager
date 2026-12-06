@@ -105,6 +105,45 @@ def tree_tooltip(tree, text_for):
     return Tooltip(tree, text, per_event=True)
 
 
+def list_keys(tree, on_change=None, on_delete=None, on_activate=None):
+    """The keys every list in the app answers to, the same on each tab:
+    Ctrl+A selects every row (lists that take more than one), Delete runs
+    on_delete (remove / delete the selected rows), Enter and double-click run
+    on_activate (the list's main action).  -> select_all(), for menus."""
+    def select_all(*_):
+        if str(tree.cget("selectmode")) == "extended":
+            tree.selection_set(tree.get_children())
+            tree.focus_set()
+            if on_change:
+                on_change()
+        return "break"
+
+    def run(fn):
+        def handler(*_):
+            fn()
+            return "break"
+        return handler
+    for key in ("<Control-a>", "<Control-A>"):
+        tree.bind(key, select_all)
+    if on_delete:
+        tree.bind("<Delete>", run(on_delete))
+    if on_activate:
+        tree.bind("<Return>", run(on_activate))
+        tree.bind("<KP_Enter>", run(on_activate))
+        tree.bind("<Double-1>", lambda e: tree.identify_row(e.y) and run(on_activate)())
+    return select_all
+
+
+def popup_target(tree, e):
+    """Right-click: the clicked row joins the selection (or becomes it, when it
+    wasn't selected), as in a file manager.  -> the row's iid or ''."""
+    iid = tree.identify_row(e.y)
+    if iid and iid not in tree.selection():
+        tree.selection_set(iid)
+    tree.focus_set()
+    return iid
+
+
 def align_headings(tree):
     """Column titles sit where the column's text does (ttk centres them by
     default), like the Inventory's table: left for text, right for numbers."""

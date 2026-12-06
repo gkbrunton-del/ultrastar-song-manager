@@ -99,3 +99,30 @@ def test_realign_survives_a_line_the_model_cannot_take(monkeypatch):
     monkeypatch.setattr(fa, "align_line", bad)
     words = [Word("Strumming", 1.0, 2.0, line=0)]
     assert fa.realign(words, np.zeros(SR * 3, dtype=np.float32)) == 0
+
+
+def test_retime_guessed_moves_only_unheard_confident_words_in_order():
+    ws = [Word("I", 10.0, 10.3, line=0), Word("think", 10.3, 10.6, line=0, guessed=True),
+          Word("of", 10.6, 10.8, line=0, guessed=True), Word("you", 11.5, 12.5, line=0),
+          Word("now", 12.6, 13.4, line=0, guessed=True)]
+    got = [(9.0, 9.2, 0.9),             # heard by Whisper: never moved
+           (10.9, 11.0, 0.9),           # unheard, confident, fits before "of"? no: past it
+           (11.0, 11.1, 0.9),           # unheard, confident, fits before "you"
+           (11.6, 12.0, 0.9),
+           (12.9, 13.0, 0.3)]           # not confident
+    assert fa.retime_guessed(ws, got) == 1
+    assert ws[0].start == 10.0 and ws[1].start == 10.3 and ws[4].start == 12.6
+    # "of" starts where the aligner heard it and keeps its old (longer) end,
+    # cut at the next word
+    assert ws[2].start == 11.0 and ws[2].end == 11.1
+
+
+def test_realign_logs_the_unheard_words_it_timed(monkeypatch):
+    monkeypatch.setattr(fa, "available", lambda lang="en": True)
+    monkeypatch.setattr(fa, "load_model", lambda device=None: (None, "cpu"))
+    monkeypatch.setattr(fa, "align_line", lambda m, d, a, words, s, e: [
+        (2.0, 2.3, 0.9), (2.9, 3.2, 0.9)])
+    words = [Word("Hold", 2.0, 2.4, line=0), Word("on", 2.4, 2.8, line=0, guessed=True)]
+    logs = []
+    fa.realign(words, np.zeros(SR * 5, dtype=np.float32), log=logs.append)
+    assert words[1].start == 2.9 and "1 words Whisper didn't hear" in logs[0]

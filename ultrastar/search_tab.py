@@ -221,8 +221,8 @@ class SearchTab:
         sb.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.selection_changed())
-        self.tree.bind("<Double-1>", lambda e: self.watch())
         self.tree.bind("<Button-3>", self.popup)
+        self.tree.bind("<Button-2>", self.popup)            # macOS
         self.tip = tree_tooltip(self.tree, self.tooltip)
         self.style_tags()
 
@@ -247,6 +247,11 @@ class SearchTab:
                   "ListenBrainz, KaraFun; videos via yt-dlp.",
                   style="Sub.TLabel").pack(fill="x", pady=(6, 0))
         self.menu = tk.Menu(self.root, tearoff=0)
+        # Ctrl+A selects the whole list (Add to Downloads takes them all),
+        # Enter / double-click watches the song's video
+        from .widgets import list_keys
+        self.select_all = list_keys(self.tree, on_change=self.update_buttons,
+                                    on_activate=self.watch)
         self.source_changed()
         self.update_buttons()
 
@@ -778,21 +783,27 @@ class SearchTab:
         self.update_buttons()
 
     def popup(self, e):
-        iid = self.tree.identify_row(e.y)
-        if not iid:
+        from .widgets import popup_target
+        if not popup_target(self.tree, e):
             return
-        if iid not in self.tree.selection():
-            self.tree.selection_set(iid)
         self.menu.delete(0, "end")
         self.update_buttons()
         st = lambda b: "disabled" if str(b.cget("state")) == "disabled" else "normal"  # noqa
+        self.menu.add_command(label="Select All", accelerator="Ctrl+A",
+                              command=self.select_all)
+        self.menu.add_separator()
         self.menu.add_command(label="Add to Downloads", command=self.add_to_downloads)
         self.menu.add_command(label="Add to Generator Queue", command=self.add_to_generator,
                               state=st(self.genq_btn))
         self.menu.add_separator()
-        self.menu.add_command(label="Watch", command=self.watch, state=st(self.watch_btn))
-        self.menu.add_command(label="Choose Video...", command=self.choose)
-        self.menu.tk_popup(e.x_root, e.y_root)
+        self.menu.add_command(label="Watch", command=self.watch, accelerator="Enter",
+                              state=st(self.watch_btn))
+        self.menu.add_command(label="Choose Video...", command=self.choose,
+                              state=st(self.choose_btn))
+        try:
+            self.menu.tk_popup(e.x_root, e.y_root)
+        finally:
+            self.menu.grab_release()
 
 
 class VideoChooser:
@@ -825,7 +836,9 @@ class VideoChooser:
                     if r["match"] and c["url"] == r["match"]["url"]), None)
         if cur is not None:
             self.tree.selection_set(str(cur))
-        self.tree.bind("<Double-1>", lambda e: self.use())
+        from .widgets import list_keys
+        list_keys(self.tree, on_activate=self.use)          # Enter / double-click
+        w.bind("<Escape>", lambda e: w.destroy())
         b = ttk.Frame(f)
         b.pack(fill="x", pady=(10, 0))
         ttk.Button(b, text="Use This Video", style="Accent.TButton",

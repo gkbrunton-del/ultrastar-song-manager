@@ -8,6 +8,10 @@ safe, a fix.
 
 Severities: "error" (the song won't load or play right), "warning" (it plays
 but something is off), "info" (worth knowing, e.g. no preview start).
+A file that is mostly blank on disk (zero bytes where the data should be,
+what an interrupted copy or a failing drive leaves) is an error that names
+the file (Problem.damaged: "mp3", "video" or "cover"), found by reading a
+few blocks of it (looks_blank).
 Fixable: missing #PREVIEWSTART/#MEDLEY tags (the first chorus), a chart that
 isn't UTF-8 (rewritten as UTF-8 with #ENCODING dropped), notes out of order.
 Every fix backs the chart up first (backups.py).  No Tk."""
@@ -27,6 +31,7 @@ class Problem:
     text: str
     fix: str = ""          # "", "preview", "utf8", "sort"
     chart: str = ""
+    damaged: str = ""      # "mp3" / "video" / "cover": that file is blank on disk
 
     @property
     def name(self):
@@ -38,6 +43,46 @@ def _decode(raw):
         return raw.decode("utf-8-sig"), True
     except UnicodeDecodeError:
         return raw.decode("cp1252", errors="replace"), False
+
+
+BLOCK = 4096
+SAMPLES = 12
+
+
+def looks_blank(path, samples=SAMPLES):
+    """True when a file is mostly blank: whole 4 KB blocks of zero bytes where
+    its data should be (an interrupted copy, a failing drive or memory card).
+    Every decoder gives up on such a file after its first seconds; no
+    software can get the music back.  Reads `samples` blocks spread over the
+    file (a small file whole), so a whole library is checked quickly.  A
+    third of them blank is damage: a healthy mp3, video or picture has
+    hardly any (a tag's padding at the start, at most)."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            if size <= BLOCK * samples:
+                data = f.read()
+                blocks = [data[i:i + BLOCK] for i in range(0, len(data), BLOCK)]
+                blocks = [b for b in blocks if len(b) == BLOCK]
+            else:
+                blocks = []
+                for i in range(samples):
+                    f.seek(int(size * (i + 0.5) / samples) // BLOCK * BLOCK)
+                    blocks.append(f.read(BLOCK))
+    except OSError:
+        return False
+    if not blocks:
+        return False
+    blank = sum(1 for b in blocks if not b.strip(b"\0"))
+    return blank * 3 >= len(blocks)
+
+
+def damaged_files(e):
+    """[kind] of a SongEntry's files that are blank on disk."""
+    return [k for k in ("mp3", "video", "cover") if getattr(e, k) and looks_blank(getattr(e, k))]
+
+
+DAMAGE_WHAT = {"mp3": "music (mp3)", "video": "video", "cover": "cover picture"}
 
 
 def audio_length(path):
@@ -128,7 +173,15 @@ def check_song(e):
 
     def add(sev, text, fix=""):
         out.append(Problem(e.folder, sev, text, fix, e.chart))
-    if e.issue:
+    from .library import DISK_DAMAGE
+    damaged = damaged_files(e)
+    for k in damaged:
+        out.append(Problem(e.folder, "error", f"the {DAMAGE_WHAT[k]} file is damaged: most "
+                           "of it is blank on disk" + (" (Repair downloads it again)"
+                                                       if k != "cover" else
+                                                       " (Find Cover gets a new one)"),
+                           "", e.chart, k))
+    if e.issue and not (damaged and e.issue.startswith(("damaged mp3", DISK_DAMAGE))):
         add("error", f"known issue: {e.issue}")
     if not e.mp3:
         add("error", "no music file")

@@ -74,6 +74,7 @@ class DownloadsTab:
         self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
         self.tree.bind("<Button-3>", self.popup)
+        self.tree.bind("<Button-2>", self.popup)            # macOS
         self.style_tags()
 
         btns = ttk.Frame(f)
@@ -107,6 +108,12 @@ class DownloadsTab:
         self.logbox.pack(side="left", fill="both", expand=True)
         theme.style_text(self.logbox)
         self.menu = tk.Menu(self.root, tearoff=0)
+        # Ctrl+A all, Delete removes, Enter / double-click edits the artist/title
+        from .widgets import list_keys
+        self.select_all = list_keys(
+            self.tree, on_change=self.update_buttons,
+            on_delete=lambda: self.when_enabled(self.remove_btn, self.remove),
+            on_activate=lambda: self.when_enabled(self.edit_btn, self.edit))
         self.update_buttons()
         self.root.after(200, self.poll)
 
@@ -143,6 +150,13 @@ class DownloadsTab:
             self.tree.item(iid, values=values, tags=(it["state"],))
         else:
             self.tree.insert("", "end", iid=iid, values=values, tags=(it["state"],))
+        self.changed()
+
+    def changed(self):
+        """The queue changed: the main window saves it shortly (queuestate.py)."""
+        f = getattr(self.app, "queues_changed", None)
+        if f:
+            f()
 
     def set_state(self, it, state, status):
         it["state"], it["status"] = state, status
@@ -155,6 +169,7 @@ class DownloadsTab:
         return self.running or self.job.running()
 
     def update_buttons(self):
+        self.changed()                     # removals, Start/Stop...
         sel = self.selected()
         busy = self.running_now()
         idle_sel = [i for i in sel if i["state"] != "working"]
@@ -198,21 +213,27 @@ class DownloadsTab:
         self.status.config(text=f"Added {n} song(s) to the UltraStar Generator queue"
                            if n else "Select finished songs to generate them.")
 
+    def when_enabled(self, btn, fn):
+        """A key that does what a button does, only when the button would."""
+        self.update_buttons()
+        if btn.instate(["!disabled"]):
+            fn()
+
     def popup(self, e):
-        iid = self.tree.identify_row(e.y)
-        if not iid:
+        from .widgets import popup_target
+        if not popup_target(self.tree, e):
             return
-        if iid not in self.tree.selection():
-            self.tree.selection_set(iid)
         self.update_buttons()
         m = self.menu
         m.delete(0, "end")
-        for text, btn, cmd in (("Edit Artist/Title...", self.edit_btn, self.edit),
-                               ("Remove", self.remove_btn, self.remove),
-                               ("Retry Failed", self.retry_btn, self.retry),
-                               ("Add to Generator Queue", self.genq_btn,
-                                self.add_to_generator)):
-            m.add_command(label=text, command=cmd,
+        m.add_command(label="Select All", accelerator="Ctrl+A", command=self.select_all)
+        m.add_separator()
+        for text, btn, cmd, acc in (
+                ("Edit Artist/Title...", self.edit_btn, self.edit, "Enter"),
+                ("Remove", self.remove_btn, self.remove, "Del"),
+                ("Retry Failed", self.retry_btn, self.retry, ""),
+                ("Add to Generator Queue", self.genq_btn, self.add_to_generator, "")):
+            m.add_command(label=text, command=cmd, accelerator=acc,
                           state="disabled" if btn.instate(["disabled"]) else "normal")
         try:
             m.tk_popup(e.x_root, e.y_root)
@@ -516,3 +537,54 @@ class DownloadsTab:
     def close(self):
         self.running = False
         self.job.stop()
+
+    # ------------------------------------------ saved between app runs ---
+    def queue_state(self):
+        """The queue as it is saved between runs (queuestate.py)."""
+        return {"running": bool(self.running), "generate": bool(self.gen.get()),
+                "use_usdb": bool(self.use_usdb.get()),
+                "items": [{k: v for k, v in i.items() if k != "opts"} for i in self.items]}
+
+    def restore(self, state):
+        """Put back the queue saved when the app last closed or crashed; the
+        song that was being downloaded is queued again.  -> True when the
+        queue was running then (resume() carries on with it)."""
+        from . import queuestate
+        if not isinstance(state, dict):
+            return False
+        self.gen.set(bool(state.get("generate", True)))
+        self.use_usdb.set(bool(state.get("use_usdb", True)))
+        items, again = queuestate.resumed(state.get("items"))
+        for it in items:
+            if not (it.get("url") and isinstance(it.get("key"), int)) or it.get(
+                    "state") not in ("waiting", "done", "skipped", "failed", "stopped"):
+                continue
+            if self.item(it["key"]):
+                continue
+            it.setdefault("artist", "")
+            it.setdefault("title", "")
+            it.setdefault("status", "Waiting")
+            self.items.append(it)
+            self.next_key = max(self.next_key, it["key"] + 1)
+            self.show(it)
+        waiting = sum(i["state"] == "waiting" for i in self.items)
+        self.resume_pending = bool(state.get("running")) and waiting > 0
+        if waiting:
+            self.log(f"Queue restored from last time: {waiting} song(s) waiting" +
+                     (", including the one that was being downloaded when the app closed"
+                      if again else "") + ".")
+            if not self.resume_pending:
+                self.status.config(text="Press Start to download the queue.")
+        self.update_buttons()
+        return self.resume_pending
+
+    def resume(self):
+        """Carry on with a restored queue that was running when the app closed."""
+        if not getattr(self, "resume_pending", False):
+            return
+        self.resume_pending = False
+        if self.running_now() or self.app.editor_running():
+            self.status.config(text="Press Start to download the queue.")
+            return
+        self.log("Carrying on with the queue from last time (Stop pauses it).")
+        self.start()

@@ -246,6 +246,32 @@ def test_batch_generate_queues_the_ticked_songs_on_the_generator(tmp_path, root,
     assert (tmp_path / "A - One" / "A - One.txt.bak").exists()
 
 
+def test_batch_generate_leaves_out_blank_mp3s_for_repair(tmp_path, root, monkeypatch):
+    """A damaged mp3 (blank on disk) would only stop its run: it is left out,
+    remembered and listed under Needs repair, instead of 120 failed runs."""
+    from tkinter import messagebox, ttk
+    for n in ("A - One", "B - Two"):
+        song(tmp_path, n, chart=False)
+    (tmp_path / "B - Two" / "B - Two.mp3").write_bytes(b"ID3\x04" + b"\0" * 400_000)
+    app = make_app(root, tmp_path)
+    app.generate = lambda e: app.generated.append(e.name) or True
+    f = ttk.Frame(root)
+    f.pack(fill="both", expand=True)
+    inv = inventory_tab.InventoryTab(f, app)
+    inv.rescan()
+    warned = []
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(messagebox, "showwarning", lambda *a, **k: warned.append(a))
+    inv.table.check_all(True)
+    inv.generate_checked()
+    assert app.generated == ["A - One"]
+    assert "B - Two" in warned[0][1] and "Needs repair" in warned[0][1]
+    assert library.issue_of(str(tmp_path / "B - Two")) == "damaged on disk: mp3"
+    rows = [r for r in inv.all_rows if inventory_tab.matches(r, [], "Needs repair")]
+    assert [r["entry"].name for r in rows] == ["A - One", "B - Two"]   # A has no video
+    assert inventory_tab.needs_repair(rows[1]["entry"]) == ["video", "mp3"]
+
+
 def test_filter_fields_blanks_and_ranges():
     a = row("Oasis", "Wonderwall", "1995", "Britpop")
     b = row("Blur", "Song 2", "", "", cover=False)
@@ -270,6 +296,39 @@ def test_known_issue_counts_as_missing_music_and_needs_repair():
     ok = library.SongEntry(folder="/lib/C - D", artist="C", title="D", mp3="m")
     assert inventory_tab.needs_repair(ok) == ["video"]
     assert not inventory_tab.matches(inventory_tab.to_row(ok), [], "Known issue")
+
+
+def test_damaged_files_on_disk_count_as_missing_and_need_repair():
+    e = library.SongEntry(folder="/lib/A - B", artist="A", title="B", video="v", mp3="m",
+                          chart="t", cover="c", issue=library.disk_damage_issue(["video"]))
+    r = inventory_tab.to_row(e)
+    assert r["mp3"] is True and r["video"] is False and r["cover"] is True
+    assert inventory_tab.needs_repair(e) == ["video"]
+    e.issue = library.disk_damage_issue(["mp3", "video", "cover"])
+    r = inventory_tab.to_row(e)
+    assert (r["mp3"], r["video"], r["cover"]) == (False, False, False)
+    assert inventory_tab.needs_repair(e) == ["video", "mp3"]
+    e.issue = library.disk_damage_issue(["cover"])           # Find Cover's job, not Repair's
+    assert inventory_tab.needs_repair(e) == [] and inventory_tab.matches(
+        inventory_tab.to_row(e), [], "Missing cover")
+
+
+def test_health_check_remembers_and_forgets_damaged_files(tmp_path):
+    from ultrastar import health
+    a = library.SongEntry(folder=str(tmp_path / "A - B"), mp3="m", issue="damaged mp3")
+    b = library.SongEntry(folder=str(tmp_path / "C - D"), mp3="m",
+                          issue=library.disk_damage_issue(["mp3"]))
+    c = library.SongEntry(folder=str(tmp_path / "E - F"), mp3="m", issue="damaged mp3")
+    for e in (a, b, c):
+        library.set_issue(e.folder, e.issue)
+    report = {a.folder: [health.Problem(a.folder, "error", "x", damaged="mp3"),
+                         health.Problem(a.folder, "error", "y", damaged="video")]}
+    assert inventory_tab.sync_damage([a, b, c], report)
+    assert library.issue_of(a.folder) == "damaged on disk: mp3, video"
+    assert library.issue_of(b.folder) == ""             # replaced since: reads fine now
+    assert library.issue_of(c.folder) == "damaged mp3"  # a run's finding stays
+    a.issue = library.issue_of(a.folder)
+    assert not inventory_tab.sync_damage([a], report)
 
 
 def test_library_shows_loading_while_it_is_read(tmp_path, root):
@@ -412,6 +471,70 @@ def test_health_check_lists_problems_selects_and_fixes(tmp_path, root, monkeypat
                                    encoding="utf-8").read()
     assert not any(p.fix for p in hd.problems.values())
     dlg.destroy()
+
+
+def test_health_fix_runs_in_the_background(tmp_path, root, monkeypatch):
+    """Fix works on a worker thread (run_bg): hundreds of chart rewrites on a
+    USB drive used to leave the window "Not Responding"."""
+    from tkinter import messagebox
+    song(tmp_path, "Oasis - Wonderwall")
+    app, inv = _inventory(tmp_path, root)
+    inv.health_btn.invoke()
+    root.update()
+    hd = inv._health_dialog
+    jobs = []
+    app.run_bg = lambda fn, done, failed=None, progress=None: jobs.append(
+        (fn, done, progress))
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    hd.fix_btn.invoke()
+    chart = tmp_path / "Oasis - Wonderwall" / "Oasis - Wonderwall.txt"
+    assert len(jobs) == 1 and "#PREVIEWSTART" not in chart.read_text(encoding="utf-8")
+    assert hd.fix_btn.instate(["disabled"])              # not twice at once
+    fn, done, progress = jobs.pop()
+    said = []
+    result = fn(said.append)                             # the worker's part
+    assert said == ["Fixing 1 of 1: Oasis - Wonderwall"]
+    done(result)                                         # back on the window's thread
+    assert "#PREVIEWSTART" in chart.read_text(encoding="utf-8")
+    assert not any(p.fix for p in hd.problems.values())
+    assert hd.status.cget("text") == "Fixed 1"
+    hd.win.destroy()
+
+
+def press(root, widget, key):
+    """Type a key into a widget (the window has to have focus)."""
+    widget.focus_force()
+    root.update()
+    widget.event_generate(key, when="now")
+    root.update()
+
+
+def test_delete_key_asks_then_trashes_and_lists_answer_ctrl_a(tmp_path, root, monkeypatch):
+    """The Delete key is the Delete... button (it asks first); Ctrl+A in the
+    Health Check list selects every problem."""
+    from tkinter import messagebox
+    a = song(tmp_path, "A - One")
+    song(tmp_path, "B - Two", chart=False)
+    app, inv = _inventory(tmp_path, root)
+    trashed, asked = [], []
+    monkeypatch.setattr(library, "send_to_trash", trashed.append)
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: asked.append(1) or False)
+    press(root, inv.table.canvas, "<Delete>")          # nothing selected: nothing asked
+    assert asked == []
+    inv.table.checked = {str(a)}
+    inv.table.select(str(a))
+    inv.update_buttons()
+    press(root, inv.table.canvas, "<Delete>")
+    assert asked == [1] and trashed == []              # "no": nothing goes
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    press(root, inv.table.canvas, "<Delete>")
+    assert trashed == [str(a)]
+    inv.health_btn.invoke()
+    root.update()
+    hd = inv._health_dialog
+    press(root, hd.tree, "<Control-a>")
+    assert len(hd.tree.selection()) == len(hd.problems) >= 2
+    hd.win.destroy()
 
 
 def test_confidence_column_and_backups_dialog(tmp_path, root, monkeypatch):

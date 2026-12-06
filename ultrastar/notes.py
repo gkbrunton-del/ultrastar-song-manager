@@ -159,6 +159,46 @@ def refine_line_onsets(words, times, midi, voiced, min_gap=0.08, min_jump=1.5,
     return moved
 
 
+def move_unheard_line_starts(words, times, voiced, min_rest=0.25, min_room=0.08,
+                             max_move=4.0):
+    """A line's first word that Whisper didn't hear (`Word.guessed`) was
+    placed by align_lyrics from letter counts or a misheard Whisper stretch,
+    often straight after the previous line, inside its held last note
+    (Valerie: "busy? 'Cause" and "water. And", each 3 s early; the Chart
+    Editor edit moved them after the rest).  When the singer rests (unvoiced
+    for `min_rest` s) between it and the next word of its line, it is sung
+    after that rest: it starts at the last such rest's end, at most
+    `max_move` s later (without that cap a White Wedding word went 68 s).
+    Returns how many words moved."""
+    words = sorted(words, key=lambda w: w.start)
+    need = max(1, int(round(min_rest / HOP_S)))
+    moved = 0
+    for i, w in enumerate(words):
+        if not w.guessed or w.extra or (i and words[i - 1].line == w.line):
+            continue
+        nxt = next((x for x in words[i + 1:] if x.line == w.line), None)
+        if nxt is None:
+            continue
+        a = int(np.searchsorted(times, w.start))
+        b = min(int(np.searchsorted(times, nxt.start)), len(times))
+        run, onset = 0, None
+        for k in range(a, b):
+            if voiced[k]:
+                if run >= need:
+                    onset = k
+                run = 0
+            else:
+                run += 1
+        if (onset is None or nxt.start - times[onset] < min_room
+                or times[onset] - w.start > max_move):
+            continue
+        dur = w.end - w.start
+        w.start = float(times[onset])
+        w.end = min(nxt.start, w.start + max(dur, 0.1))
+        moved += 1
+    return moved
+
+
 def _extend_hold(p, w, times, midi, voiced, min_gap, rms=None, max_hold=1.5,
                  max_step=2.5, drop_db=12.0):
     """A line's last word whose sung note carries on past Whisper's word end
@@ -214,6 +254,7 @@ def build_notes(words, times, midi, voiced, lang, octave_shift, melisma=None,
         first_in_line.setdefault(w.line, w)
     for w in words:
         trim_to_voiced(w, times, voiced)
+    move_unheard_line_starts(words, times, voiced)
     refine_line_onsets(words, times, midi, voiced, rms=rms)
     fix_overlaps(words)
 
@@ -314,12 +355,16 @@ def remeasure_pitch(notes, times, midi, voiced, pre=0.0, min_frames=3):
         n.pitch = int(round(n.pf))
 
 
-def shape_timing(notes, hold=0.3, lead=0.08, tail=0.1, line_gap=0.15, min_len=0.02,
+def shape_timing(notes, hold=0.0, lead=0.08, tail=0.1, line_gap=0.15, min_len=0.02,
                  pitch=None, pitch_lead=0.05):
     """Timing the way hand charts do it, on notes in seconds with final lines:
-    hold each line's last note `hold` s longer (to the breath, not to where
-    the pitch tracker loses the fading voice), stopping `line_gap` s before the
-    next line; with `pitch` = (times, midi, voiced), re-measure each note's
+    hold each line's last note `hold` s longer (0 = off), stopping `line_gap`
+    s before the next line.  It was 0.3 s, tuned on agreement, which never
+    counts a note that runs past the hand chart's; line-final notes then ended
+    a median 0.25 s after the hand charts' (40-48% more than 0.3 s late, 2%
+    early; Easy Lover's 0.9 s vs 0.4 s).  Without it, 43 curated charts:
+    precision 55.8 -> 58.0, line ends > 0.6 s late 20% -> 9%, agreement
+    -0.4 (2026-12-06, Gordon's choice).  With `pitch` = (times, midi, voiced), re-measure each note's
     pitch on its new span (starting `pitch_lead` s early); start every note
     `lead` s earlier (at the consonant, which the pitch tracker doesn't see),
     trimming the note before it to make room; then let every note ring up to

@@ -106,17 +106,18 @@ def layout_bars(line, x0, x1, y0, y1, min_span=6):
 
 
 def lyric_parts(line, t):
-    """Syllables of a line with how far each is sung: [(text, state)] where
-    state is 'done', 'now' or 'todo'. Held '~' notes add no text."""
+    """Syllables of a line with how far each is sung: [(text, state, free)]
+    where state is 'done', 'now' or 'todo' and free is True for a freestyle
+    ('F') note, which is drawn in italics. Held '~' notes add no text."""
     parts = []
     for n in line:
         txt = n["text"]
         if txt.strip() in ("~", "-"):
             continue
         st = "done" if t >= n["end"] else "now" if t >= n["start"] else "todo"
-        parts.append((txt, st))
+        parts.append((txt, st, n.get("kind") == "F"))
     if parts:
-        parts[0] = (parts[0][0].lstrip(), parts[0][1])
+        parts[0] = (parts[0][0].lstrip(),) + parts[0][1:]
     return parts
 
 
@@ -447,13 +448,24 @@ class SongPreview:
             cv.create_text(12, 10, anchor="nw", text=msg, fill="#e0e0e0",
                            font=self.f_small, tags="ov")
 
+    def italic(self, font):
+        """The italic twin of a font, for freestyle syllables (made once)."""
+        if not hasattr(self, "_italics"):
+            self._italics = {}
+        key = str(font)
+        if key not in self._italics:
+            from tkinter import font as tkfont
+            self._italics[key] = tkfont.Font(**{**font.actual(), "slant": "italic"})
+        return self._italics[key]
+
     def draw_lyrics(self, parts, cx, cy, font, colours):
         if not parts:
             return
-        widths = [font.measure(p) for p, _ in parts]
+        fonts = [self.italic(font) if free else font for _t, _s, free in parts]
+        widths = [f.measure(p[0]) for p, f in zip(parts, fonts)]
         x = cx - sum(widths) / 2
-        for (txt, st), w in zip(parts, widths):
-            self.cv.create_text(x, cy, anchor="w", text=txt, font=font,
+        for (txt, st, _free), f, w in zip(parts, fonts, widths):
+            self.cv.create_text(x, cy, anchor="w", text=txt, font=f,
                                 fill=colours.get(st, colours.get("todo")), tags="ov")
             x += w
 

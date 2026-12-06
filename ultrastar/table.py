@@ -104,6 +104,7 @@ class Table:
         self.on_select = None
         self.on_menu = None
         self.on_activate = None     # Enter key
+        self.on_delete = None       # Delete key
         self.multi = False          # True: clicking a row ticks just it (Ctrl/Shift add)
         self.anchor = None          # id a Shift range starts from (the last clicked row)
         self._base = set()          # ticks kept outside the Shift/drag range
@@ -127,6 +128,8 @@ class Table:
         for key in ("<Control-a>", "<Control-A>"):
             c.bind(key, lambda e: self.select_all())
         c.bind("<Return>", lambda e: self.on_activate and self.on_activate(self.selected_row()))
+        c.bind("<KP_Enter>", lambda e: self.on_activate and self.on_activate(self.selected_row()))
+        c.bind("<Delete>", lambda e: self.on_delete and self.on_delete())
         c.bind("<space>", lambda e: self.selected is not None and self.toggle(self.selected))
         # hover text: head_tips[column key] over a header, cell_tip(row, key) over a cell
         self.head_tips, self.cell_tip = {}, None

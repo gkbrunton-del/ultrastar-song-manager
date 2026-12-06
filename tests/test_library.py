@@ -22,6 +22,8 @@ def test_scan_reports_what_each_folder_has(tmp_path):
     make_song(tmp_path, "Oasis - Wonderwall")
     make_song(tmp_path, "Blur - Song 2", files=("mp3",), chart=None)
     (tmp_path / ".cache").mkdir()                       # hidden folders are ignored
+    (tmp_path / "Playlists").mkdir()                    # so is UltraStar's playlists folder
+    (tmp_path / "Playlists" / "Rock.upl").write_text("#Name: Rock\n", encoding="utf-8")
     rows = library.scan(str(tmp_path))
     assert [r.name for r in rows] == ["Blur - Song 2", "Oasis - Wonderwall"]
     blur, oasis = rows
@@ -68,6 +70,65 @@ def test_rename_song_renames_folder_files_and_header(tmp_path):
     assert e.title == "Wonderwall (Remastered)" and e.cover and e.mp3
     hdr = open(e.chart, encoding="utf-8").read()
     assert "#MP3:Oasis - Wonderwall (Remastered).mp3" in hdr
+
+
+def test_rename_keeps_every_chart_tag_backup_and_snapshot_consistent(tmp_path):
+    """Every chart in the folder gets the new Artist/Title and file names
+    (#AUDIO/#VOCALS too), backups and the generation snapshot follow the
+    chart, the MP3's own tags change and a known issue follows the folder."""
+    import json
+
+    import pytest
+
+    from ultrastar import backups, feedback
+    name = "Oasis - Wonderwall"
+    d = make_song(tmp_path, name, chart=CHART + [])
+    chart = d / f"{name}.txt"
+    backups.make_backup(str(chart), "before Generate")
+    chart.write_text("\n".join(CHART[:3] + [
+        f"#AUDIO:{name}.mp3", f"#VOCALS:{name} [VOC].mp3", "#VIDEO:clip.avi"] + CHART[3:]) + "\n",
+        encoding="utf-8")
+    (d / f"{name} Good.txt").write_text("\n".join(CHART) + "\n", encoding="utf-8")
+    (d / f"{name}.txt.orig").write_text("\n".join(CHART) + "\n", encoding="utf-8")
+    (d / "fetched_lyrics.txt").write_text("Today is gonna be the day\n", encoding="utf-8")
+    snap, meta = feedback.snapshot_paths(str(chart))
+    os.makedirs(os.path.dirname(snap))
+    open(snap, "w").write("x")
+    json.dump({"chart": f"{name}.txt"}, open(meta, "w"))
+    library.set_issue(str(d), "damaged mp3")
+    mutagen = pytest.importorskip("mutagen")
+    # a taggable mp3: 20 silent MPEG-1 Layer III frames (128 kbit/s, 44.1 kHz)
+    (d / f"{name}.mp3").write_bytes((b"\xff\xfb\x90\x64" + b"\0" * 413) * 20)
+
+    problems = []
+    new = library.rename_song(str(d), "Oasis", "Wonderwall (Live)", problems)
+    nn = "Oasis - Wonderwall (Live)"
+    for fn in (f"{nn}.txt", f"{nn} Good.txt", f"{nn}.txt.orig"):
+        text = open(os.path.join(new, fn), encoding="utf-8").read()
+        assert "#TITLE:Wonderwall (Live)" in text and "#ARTIST:Oasis" in text, fn
+        assert f"#MP3:{nn}.mp3" in text and f"#COVER:{nn}.jpg" in text, fn
+    text = open(os.path.join(new, f"{nn}.txt"), encoding="utf-8").read()
+    assert f"#AUDIO:{nn}.mp3" in text and f"#VOCALS:{nn} [VOC].mp3" in text
+    assert "#VIDEO:clip.avi" in text                    # not named after the song: kept
+    assert open(os.path.join(new, "fetched_lyrics.txt")).read().startswith("Today")
+    assert not any(fn.startswith(name) and not fn.startswith(nn) for fn in os.listdir(new))
+    # Backups... still lists the chart's copies, the rename's own one first
+    made = backups.list_backups(os.path.join(new, f"{nn}.txt"))
+    assert [b["reason"] for b in made] == ["before Rename", "before Generate"]
+    snap2, meta2 = feedback.snapshot_paths(os.path.join(new, f"{nn}.txt"))
+    assert os.path.isfile(snap2) and json.load(open(meta2))["chart"] == f"{nn}.txt"
+    tags = mutagen.File(os.path.join(new, f"{nn}.mp3"), easy=True)
+    assert (tags["artist"], tags["title"]) == (["Oasis"], ["Wonderwall (Live)"])
+    assert library.issue_of(new) == "damaged mp3" and library.issue_of(str(d)) == ""
+    assert problems == []
+
+
+def test_rename_goes_on_when_the_mp3_cannot_be_tagged(tmp_path):
+    d = make_song(tmp_path, "A - B")                    # its "mp3" is 1 byte
+    problems = []
+    new = library.rename_song(str(d), "A", "C", problems)
+    assert os.path.isfile(os.path.join(new, "A - C.mp3"))
+    assert len(problems) == 1 and "A - B.mp3" in problems[0]
 
 
 def test_rename_refuses_existing_song(tmp_path):

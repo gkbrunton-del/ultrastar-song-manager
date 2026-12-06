@@ -232,11 +232,20 @@ def test_short_step_splits_with_new_settings_only():
     assert len(old) == 1
 
 
+def test_shape_timing_no_longer_holds_line_ends_by_default():
+    # the fixed 0.3 s hold made line-final notes run a median 0.25 s past
+    # hand charts (Easy Lover); a line end now stops where it was heard
+    a = Note(1.0, 1.5, 16, "one", 0)
+    b = Note(2.6, 3.0, 16, "two", 1)
+    nt.shape_timing([a, b], lead=0, tail=0)
+    assert a.t1 == pytest.approx(1.5) and b.t1 == pytest.approx(3.0)
+
+
 def test_shape_timing_leads_starts_and_holds_line_ends():
     a = Note(1.0, 1.5, 16, "one", 0)
     b = Note(1.5, 2.0, 16, " two", 0)       # last of line 0
     c = Note(2.6, 3.0, 16, "three", 1)      # last note of the song
-    nt.shape_timing([a, b, c], lead=0.05, tail=0)
+    nt.shape_timing([a, b, c], hold=0.3, lead=0.05, tail=0)
     assert a.t0 == pytest.approx(0.95) and b.t0 == pytest.approx(1.45)
     assert a.t1 == pytest.approx(1.45)       # trimmed to make room for b
     # b held 0.3 s but stops 0.15 s before line 1 starts (2.6, before its lead)
@@ -353,3 +362,28 @@ def test_syllabify_leaves_pyphen_splits_and_other_languages_alone():
         assert nt.syllabify(w, "en") == d.inserted(w).split("-"), w
     # an unknown language uses the en_US dictionary but not the English rules
     assert nt.syllabify("lasagna", "xx") == ["lasagna"]
+
+
+def test_unheard_line_start_moves_past_the_rest_into_its_own_line():
+    # Valerie: "busy?" held to 148.3, rest, "'Cause since" sung from 151.3;
+    # Whisper missed "'Cause", so it was put at 148.06, inside the held note
+    c = lambda t: 0 * t + 60  # noqa: E731
+    times, midi, voiced = track(154, [(147.2, 148.3, c), (151.3, 152.4, c)])
+    w = [Word("busy?", 147.2, 148.06, line=0), Word("'Cause", 148.06, 148.31, line=1, guessed=True),
+         Word("since", 151.5, 151.74, line=1)]
+    assert nt.move_unheard_line_starts(w, times, voiced) == 1
+    assert w[1].start == pytest.approx(151.3, abs=0.02) and w[1].end <= 151.5
+    assert w[0].start == 147.2 and w[2].start == 151.5
+
+
+def test_unheard_line_start_left_alone_when_heard_mid_line_or_far():
+    c = lambda t: 0 * t + 60  # noqa: E731
+    times, midi, voiced = track(30, [(1.0, 2.0, c), (3.0, 4.0, c), (9.0, 10.0, c)])
+    heard = [Word("And", 2.0, 2.2, line=0), Word("so", 3.2, 3.5, line=0)]
+    mid = [Word("And", 2.0, 2.2, line=0), Word("so", 2.2, 2.5, line=0, guessed=True),
+           Word("on", 3.2, 3.5, line=0)]
+    far = [Word("And", 2.0, 2.2, line=0, guessed=True), Word("so", 9.2, 9.5, line=0)]
+    for ws in (heard, mid, far):
+        before = [w.start for w in ws]
+        assert nt.move_unheard_line_starts(ws, times, voiced) == 0
+        assert [w.start for w in ws] == before

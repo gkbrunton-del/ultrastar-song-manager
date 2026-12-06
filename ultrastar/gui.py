@@ -465,6 +465,11 @@ def build_editor(parent, root, app):
             qtree.item(iid, values=vals, tags=(it["state"],))
         else:
             qtree.insert("", "end", iid=iid, values=vals, tags=(it["state"],))
+        q_changed()
+
+    def q_changed():
+        """The queue changed: run_gui saves it shortly (queuestate.py)."""
+        getattr(app, "queues_changed", lambda: None)()
 
     def q_style():
         p = theme.palette()
@@ -540,6 +545,7 @@ def build_editor(parent, root, app):
 
     def queue_start():
         q["paused"] = False
+        q_changed()
         for it in q["items"]:
             if it["state"] == "stopped":
                 q_set(it, "waiting", "Waiting")
@@ -553,6 +559,7 @@ def build_editor(parent, root, app):
                 qtree.delete(iid)
         for it in q["items"]:
             q_show(it)                        # renumber
+        q_changed()
         update_queue_btns()
 
     def queue_clear():
@@ -561,6 +568,7 @@ def build_editor(parent, root, app):
             qtree.delete(str(it["key"]))
         for it in q["items"]:
             q_show(it)
+        q_changed()
         update_queue_btns()
 
     def update_queue_btns(*_):
@@ -584,6 +592,35 @@ def build_editor(parent, root, app):
     qclear.grid(row=2, column=2, sticky="new", padx=(8, 0), pady=(2, 0))
     queue_btns = (qstart, qremove, qclear)
     qtree.bind("<<TreeviewSelect>>", update_queue_btns)
+
+    def queue_delete_key():
+        if qremove.instate(["!disabled"]):
+            queue_remove()
+
+    # Ctrl+A selects the whole queue (then Remove acts on them all), Delete removes
+    from .widgets import list_keys, popup_target
+    queue_select_all = list_keys(qtree, on_change=update_queue_btns,
+                                 on_delete=queue_delete_key)
+    q_menu = tk.Menu(qtree, tearoff=0)
+
+    def queue_popup(e):
+        popup_target(qtree, e)
+        update_queue_btns()
+        q_menu.delete(0, "end")
+        q_menu.add_command(label="Select All", accelerator="Ctrl+A",
+                           command=queue_select_all,
+                           state="normal" if qtree.get_children() else "disabled")
+        for text, b, cmd, acc in (("Remove", qremove, queue_remove, "Del"),
+                                  ("Clear Finished", qclear, queue_clear, "")):
+            q_menu.add_command(label=text, command=cmd, accelerator=acc,
+                               state="disabled" if b.instate(["disabled"]) else "normal")
+        try:
+            q_menu.tk_popup(e.x_root, e.y_root)
+        finally:
+            q_menu.grab_release()
+
+    qtree.bind("<Button-3>", queue_popup)
+    qtree.bind("<Button-2>", queue_popup)            # macOS
     q_style()
     update_queue_btns()
 
@@ -639,6 +676,55 @@ def build_editor(parent, root, app):
         v["out"].set(out or "")
         return True
 
+    def queue_state():
+        """The queue as it is saved between runs (queuestate.py)."""
+        items = []
+        for it in q["items"]:
+            e = it["entry"]
+            items.append({"mp3": e.mp3 or "", "artist": e.artist or "",
+                          "title": e.title or "", "name": getattr(e, "name", "") or "",
+                          "state": it["state"], "status": it["status"]})
+        return {"paused": q["paused"], "items": items}
+
+    def queue_restore(state):
+        """Put back the queue saved when the app last closed or crashed; the
+        song that was being generated is queued again.  Waiting songs whose
+        mp3 is gone are left out.  -> number of songs waiting."""
+        from . import queuestate
+        from types import SimpleNamespace as Entry
+        if not isinstance(state, dict):
+            return 0
+        items, _n = queuestate.resumed(state.get("items"))
+        again = 0
+        for s in items:
+            mp3 = s.get("mp3") or ""
+            if not mp3 or s.get("state") not in ("waiting", "done", "failed", "stopped"):
+                continue
+            if s["state"] in ("waiting", "stopped") and not os.path.isfile(mp3):
+                continue                      # deleted or renamed meanwhile
+            if any(os.path.normcase(os.path.abspath(i["entry"].mp3)) ==
+                   os.path.normcase(os.path.abspath(mp3)) for i in q["items"]):
+                continue
+            e = Entry(mp3=mp3, artist=s.get("artist") or "", title=s.get("title") or "",
+                      name=s.get("name") or "")
+            it = {"key": q["next"], "entry": e, "state": s["state"],
+                  "status": s.get("status") or "Waiting"}
+            q["next"] += 1
+            q["items"].append(it)
+            again += it["status"] == queuestate.INTERRUPTED
+            q_show(it)
+        q["paused"] = bool(state.get("paused")) and bool(q_waiting())
+        n = len(q_waiting())
+        if n or any(i["state"] == "stopped" for i in q["items"]):
+            log("-" * 60)
+            log(f"Queue restored from last time: {n} song(s) waiting" +
+                (", including the one that was being generated when the app closed"
+                 if again else "") +
+                (". It is paused: press Start Queue to carry on." if q["paused"] else
+                 "; it carries on now (Stop pauses it)." if n else "."))
+        update_queue_btns()
+        return n
+
     poll()
     return SimpleNamespace(load_song=load_song, generate=start, stop=stop,
                            running=job.running, options=options, log=log,
@@ -646,6 +732,8 @@ def build_editor(parent, root, app):
                            song_preview=lambda chart: _song_preview(chart),
                            frame=outer, queue_add=queue_add, queue=q, queue_tree=qtree,
                            queue_start=queue_start, restyle=q_style,
+                           queue_select_all=queue_select_all,
+                           queue_state=queue_state, queue_restore=queue_restore,
                            activity=activity)
 
 
@@ -655,11 +743,10 @@ def user_guide():
     return os.path.join(ROOT, "USER_GUIDE.html")
 
 
-def open_user_guide():
-    """Show the user guide in the web browser."""
-    import pathlib
-    import webbrowser
-    webbrowser.open(pathlib.Path(user_guide()).resolve().as_uri())
+def open_user_guide(parent):
+    """Show the user guide in a window of the app's own (not the web browser)."""
+    from . import guide
+    return guide.show(parent, user_guide())
 
 
 def ask_library(root, current=""):
@@ -835,6 +922,33 @@ def run_gui():
     app.usdb_login_changed = downloads.usdb_login_changed
     search = SearchTab(tabs["ms"], app)
 
+    # ---- the Generator and Downloads queues outlive a crash or an accidental
+    # close: saved half a second after each change and on close, put back here
+    from . import queuestate
+    saving = {"id": None, "off": True}
+
+    def save_queues():
+        saving["id"] = None
+        try:
+            queuestate.save(editor.queue_state(), downloads.queue_state())
+        except Exception:               # never let saving break the app
+            import traceback
+            traceback.print_exc()
+
+    def queues_changed():
+        if not saving["off"] and saving["id"] is None:
+            saving["id"] = root.after(500, save_queues)
+    app.queues_changed = queues_changed
+    saved = queuestate.load()
+    try:
+        editor.queue_restore(saved.get("generator"))
+        resume_downloads = downloads.restore(saved.get("downloads"))
+    except Exception:                   # a damaged file: start with empty queues
+        import traceback
+        traceback.print_exc()
+        resume_downloads = False
+    saving["off"] = False
+
     def tab_changed(e):
         if nb.select() == str(tabs["inv"]):
             inventory.rescan(quiet=True)
@@ -854,6 +968,8 @@ def run_gui():
         editor.restyle()
         downloads.restyle()
         search.restyle()
+        from . import guide
+        guide.restyle()
         theme_btn.config(text=theme_label())
         outer.pack(fill="both", expand=True)
         inventory.table.redraw()
@@ -864,8 +980,8 @@ def run_gui():
     theme_btn = ttk.Button(head, text=theme_label(), command=toggle_theme)
     theme_btn.pack(side="right")
     if os.path.isfile(user_guide()):
-        ttk.Button(head, text="User Guide", command=open_user_guide).pack(side="right",
-                                                                        padx=(0, 8))
+        ttk.Button(head, text="User Guide", command=lambda: open_user_guide(root)).pack(
+            side="right", padx=(0, 8))
 
     closed = []
 
@@ -873,6 +989,10 @@ def run_gui():
         if closed:
             return
         closed.append(1)
+        if saving["id"] is not None:
+            root.after_cancel(saving["id"])
+        save_queues()                        # as it is now: a running song starts again next time
+        saving["off"] = True
         editor.stop()
         downloads.close()
         root.destroy()
@@ -890,6 +1010,8 @@ def run_gui():
             change_library(first=True)       # first start: ask for the library
         else:
             inventory.rescan()
+        if resume_downloads:
+            downloads.resume()
     root.after_idle(first_show)
     pump()
     # Ctrl+C in the console window closes the app like the window's X (stops a

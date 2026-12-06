@@ -463,15 +463,18 @@ class ChartEditor:
         t.config(state="normal")
         t.delete("1.0", "end")
         self._lyr_line_of = {}
+        free_ids = {n["id"] for n in self.doc.notes if n["kind"] == "F"}   # freestyle
         for k, line in enumerate(self.lyric_lines()):
             for nid, txt in line:
-                t.insert("end", txt, ("center", f"n{nid}"))
+                free = ("free",) if nid in free_ids else ()
+                t.insert("end", txt, ("center", f"n{nid}") + free)
                 self._lyr_line_of[nid] = k
             t.insert("end", "\n", ("center",))
         t.tag_configure("sung", foreground=p.get("accent", "#5ad1ff"))
         t.tag_configure("now", foreground=p.get("gold", "#ffd54a"))
         t.tag_configure("cur", background=p.get("line", "#333333"))
         t.tag_configure("sel", underline=True)
+        t.tag_configure("free", font=(self.theme.FONT, 11, "italic"))   # freestyle
         t.tag_raise("sel")
         t.config(state="disabled")
         self._restore_lyric_top(anchor, top)

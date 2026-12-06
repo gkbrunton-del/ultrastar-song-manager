@@ -276,6 +276,16 @@ def test_lyrics_panel_lays_lines_out_like_the_preview_and_follows_edits(ed):
     assert ed.lyr.get(rng[0], rng[1]) == " lo"
 
 
+def test_lyrics_panel_shows_freestyle_notes_in_italics(ed):
+    nid = ed.doc.notes[1]["id"]
+    assert not ed.lyr.tag_ranges("free")
+    ed.doc.set_kind([nid], "F")
+    ed.fill_lyrics()
+    rng = ed.lyr.tag_ranges("free")
+    assert rng and ed.lyr.get(rng[0], rng[1]) == "lo"
+    assert "italic" in str(ed.lyr.tag_cget("free", "font"))
+
+
 def test_follow_selects_the_note_being_sung(ed):
     ed.playing = True
     ed.follow_playback(ed.doc.to_sec(24) + 0.05)

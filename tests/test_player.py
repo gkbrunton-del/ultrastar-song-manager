@@ -57,8 +57,14 @@ def test_layout_bars_time_left_to_right_pitch_up():
 def test_lyric_parts_states():
     line = [dict(start=0, end=1, text="Hel"), dict(start=1, end=2, text="lo"),
             dict(start=2, end=3, text="~"), dict(start=3, end=4, text=" world")]
-    assert player.lyric_parts(line, 1.5) == [("Hel", "done"), ("lo", "now"),
-                                             (" world", "todo")]
+    assert player.lyric_parts(line, 1.5) == [("Hel", "done", False), ("lo", "now", False),
+                                             (" world", "todo", False)]
+
+
+def test_lyric_parts_mark_freestyle_notes():
+    line = [dict(start=0, end=1, text="Hey", kind=":"), dict(start=1, end=2, text=" yeah", kind="F"),
+            dict(start=2, end=3, text=" rap", kind="R")]
+    assert [free for _t, _s, free in player.lyric_parts(line, 0)] == [False, True, False]
 
 
 tk = pytest.importorskip("tkinter")

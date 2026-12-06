@@ -371,6 +371,11 @@ def check_decode(path, decoded_s, log):
     """Stop the run on a damaged mp3.  Going on used to hang: with no audio
     Demucs and the tempo step got nothing (~0 BPM) and the run never ended."""
     if warn_short_decode(path, decoded_s, log):
+        from .health import looks_blank
+        if looks_blank(path):
+            log("  Most of the file is blank on disk (zero bytes where the music should "
+                "be): the file itself is damaged, no decoder can read it. Inventory > "
+                "Health Check finds every such file in the library.")
         raise DamagedAudioError(
             f"Stopped: {os.path.basename(path)} is damaged (only {decoded_s:.0f} s "
             "could be decoded). Replace the mp3 and generate again.")

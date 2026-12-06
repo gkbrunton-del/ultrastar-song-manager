@@ -219,10 +219,16 @@ def read_confidence(chart):
     return c["score"], note
 
 
+NOT_SONGS = {"playlists"}   # folders UltraStar keeps beside the songs (.upl playlists)
+
+
 def song_folders(root):
+    """Song folders directly under root, by name: hidden (".") folders and
+    UltraStar's own folders (NOT_SONGS, any case) are left out."""
     try:
         with os.scandir(root) as it:        # is_dir() needs no stat call on Windows
-            names = [d.name for d in it if not d.name.startswith(".") and _is_dir(d)]
+            names = [d.name for d in it if not d.name.startswith(".")
+                     and d.name.casefold() not in NOT_SONGS and _is_dir(d)]
     except OSError:
         return []
     return [os.path.join(root, n) for n in sorted(names, key=str.casefold)]
@@ -394,6 +400,25 @@ def clear_issue(folder):
         settings.put("issues", issues)
 
 
+# Files the Health Check found blank on disk (health.looks_blank): the issue
+# names them, e.g. "damaged on disk: mp3, video".  Any other issue (a run that
+# stopped on a damaged mp3) is about the music.
+DISK_DAMAGE = "damaged on disk: "
+
+
+def disk_damage_issue(kinds):
+    return DISK_DAMAGE + ", ".join(kinds) if kinds else ""
+
+
+def issue_kinds(issue):
+    """Which of mp3 / video / cover an issue says is damaged."""
+    if not issue:
+        return []
+    if issue.startswith(DISK_DAMAGE):
+        return [k.strip() for k in issue[len(DISK_DAMAGE):].split(",") if k.strip()]
+    return ["mp3"]
+
+
 # ------------------------------------------------------------- editing ---
 def _rewrite_header(chart, change, reason="before a header change"):
     """Apply change(dict of header tags) to a chart, keeping its encoding,
@@ -491,43 +516,153 @@ def set_year_genre(entry, year="", genre=""):
     return vals
 
 
-def rename_song(folder, artist, title):
-    """Rename a song: folder, the files named after it ("Old - Name.mp3",
-    "Old - Name [BG].jpg", "Old - Name.txt.orig"...) and the chart's
-    #ARTIST/#TITLE and file tags.  -> the new folder path.
+# header tags that name a file in the song folder (UltraStar 1.1 adds AUDIO,
+# VOCALS and INSTRUMENTAL)
+FILE_TAGS = ("MP3", "AUDIO", "VOCALS", "INSTRUMENTAL", "COVER", "VIDEO", "BACKGROUND")
+AUDIO_EXTS = (".mp3", ".m4a", ".ogg", ".opus", ".flac")
+
+
+def _song_charts(folder):
+    """Every UltraStar chart in a song folder: the main one and the extras
+    ("... Good.txt", ".txt.orig" copies), i.e. text files with an #ARTIST or
+    #TITLE header.  fetched_lyrics.txt and the like are left out."""
+    out = []
+    for fn in sorted(os.listdir(folder)):
+        low = fn.lower()
+        if not (low.endswith((".txt", ".txt.orig")) and not low.startswith("fetched_lyrics")):
+            continue
+        p = os.path.join(folder, fn)
+        try:
+            with open(p, "rb") as f:
+                head = _decode(f.read(4096))[0].upper()
+        except OSError:
+            continue
+        if head.startswith(("#", "\ufeff#")) and ("#ARTIST:" in head or "#TITLE:" in head):
+            out.append(p)
+    return out
+
+
+def _tag_audio(path, artist, title):
+    """Set the artist/title tags of an audio file (mutagen)."""
+    import mutagen
+    f = mutagen.File(path, easy=True)
+    if f is None:
+        raise OSError("not an audio file mutagen can tag")
+    if f.tags is None:
+        f.add_tags()
+    f["artist"], f["title"] = artist, title
+    f.save()
+
+
+def rename_song(folder, artist, title, problems=None):
+    """Rename a song and keep everything that names it consistent:
+
+    - the folder and every file named after the song ("Old - Name.mp3",
+      "Old - Name [BG].jpg", "Old - Name Good.txt", "Old - Name.txt.orig"...);
+    - in every chart in the folder, #ARTIST/#TITLE and the tags that name a
+      file (#MP3, #AUDIO, #VOCALS, #INSTRUMENTAL, #COVER, #VIDEO, #BACKGROUND);
+    - the artist/title tags of the song's audio files;
+    - the chart's backups (.backups/) and generation snapshot (.autogen/), so
+      Backups... and the confidence column still find them;
+    - a remembered known issue (it follows the folder).
+
+    "Old - Name" is the folder's name, and also the old Artist - Title and the
+    chart's own name when those differ.  Backups keep their old contents (they
+    are the history).  A step that can't be done (an audio file mutagen can't
+    tag) is described in `problems` (a list) and the rest goes on.
+    -> the new folder path.
     Raises FileExistsError when another song already has the new name."""
+    from .feedback import SNAP_DIR
     artist, title = artist.strip(), title.strip()
     if not artist or not title:
         raise ValueError("Artist and Title can't be empty")
-    old = os.path.basename(os.path.normpath(folder))
+    problems = [] if problems is None else problems
+    folder = os.path.normpath(folder)
     new = song_name(artist, title)
-    parent = os.path.dirname(os.path.normpath(folder))
+    parent = os.path.dirname(folder)
     dst = os.path.join(parent, new)
     if os.path.exists(dst) and os.path.normcase(dst) != os.path.normcase(folder) \
             and not (os.path.isdir(dst) and os.path.samefile(dst, folder)):
         raise FileExistsError(f'"{new}" already exists in the library')
 
+    entry = read_song(folder)
+    olds = {os.path.basename(folder)}
+    if entry.artist or entry.title:
+        olds.add(song_name(entry.artist, entry.title))
+    if entry.chart:
+        olds.add(os.path.splitext(os.path.basename(entry.chart))[0])
+    olds = sorted((o for o in olds if o and o != new), key=len, reverse=True)
+
     def renamed(fn):
-        if new != old and fn.lower().startswith(old.lower()) and \
-                fn[len(old):len(old) + 1] in (".", " ", "["):
-            return new + fn[len(old):]
+        for old in olds:
+            if fn.lower().startswith(old.lower()) and fn[len(old):len(old) + 1] in (".", " ", "["):
+                return new + fn[len(old):]
         return fn
 
-    entry = read_song(folder)
-    if entry.chart:
+    # 1. what the charts say
+    for chart in _song_charts(folder):
         def change(tags):
             tags["ARTIST"], tags["TITLE"] = artist, title
-            for k in ("MP3", "COVER", "VIDEO", "BACKGROUND"):
+            for k in FILE_TAGS:
                 if tags.get(k):
                     tags[k] = renamed(tags[k])
             return tags
-        _rewrite_header(entry.chart, change, "before Rename")
+        _rewrite_header(chart, change, "before Rename")
+    # 2. the audio files' own tags
     for fn in os.listdir(folder):
-        to = renamed(fn)
-        if to != fn:
-            os.rename(os.path.join(folder, fn), os.path.join(folder, to))
-    if os.path.normpath(dst) != os.path.normpath(folder):
+        if fn.lower().endswith(AUDIO_EXTS):
+            try:
+                _tag_audio(os.path.join(folder, fn), artist, title)
+            except Exception as err:            # noqa: BLE001 - reported, rename goes on
+                problems.append(f"couldn't update the tags of {fn}: {err}")
+    # 3. backups and the generation snapshot, named after the chart
+    bdir = os.path.join(folder, ".backups")
+    if os.path.isdir(bdir):
+        idx = os.path.join(bdir, "index.json")
+        try:
+            import json
+            with open(idx, encoding="utf-8") as f:
+                items = json.load(f)
+            if isinstance(items, list):
+                for it in items:
+                    for k in ("file", "original"):
+                        if isinstance(it.get(k), str):
+                            it[k] = renamed(it[k])
+                with open(idx + ".part", "w", encoding="utf-8") as f:
+                    json.dump(items, f, indent=1)
+                os.replace(idx + ".part", idx)
+        except (OSError, ValueError):
+            pass
+    snap = os.path.join(folder, SNAP_DIR)
+    if os.path.isdir(snap):
+        import json
+        for fn in os.listdir(snap):
+            if fn.lower().endswith(".json"):
+                p = os.path.join(snap, fn)
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        meta = json.load(f)
+                    if isinstance(meta, dict) and isinstance(meta.get("chart"), str) \
+                            and renamed(meta["chart"]) != meta["chart"]:
+                        meta["chart"] = renamed(meta["chart"])
+                        with open(p, "w", encoding="utf-8") as f:
+                            json.dump(meta, f, indent=1)
+                except (OSError, ValueError):
+                    pass
+    for d in (bdir, snap, folder):
+        if not os.path.isdir(d):
+            continue
+        for fn in os.listdir(d):
+            to = renamed(fn)
+            if to != fn and os.path.isfile(os.path.join(d, fn)):
+                os.rename(os.path.join(d, fn), os.path.join(d, to))
+    # 4. the folder, and what the app remembers about it
+    if os.path.normpath(dst) != folder:
         os.rename(folder, dst)
+        issue = issue_of(folder)
+        if issue:
+            clear_issue(folder)
+            set_issue(dst, issue)
     return dst
 
 

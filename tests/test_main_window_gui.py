@@ -242,6 +242,47 @@ def test_queue_runs_items_one_at_a_time(dl, monkeypatch):
     assert [i["title"] for i in t.items] == ["Common People"]
 
 
+def press(root, widget, key):
+    """Type a key into a widget (the window has to be shown to take focus)."""
+    top = widget
+    while top.master is not root:
+        top = top.master
+    if not top.winfo_manager():
+        top.pack(fill="both", expand=True)
+    root.deiconify()
+    widget.focus_force()
+    root.update()
+    widget.event_generate(key, when="now")
+    root.update()
+
+
+def test_downloads_queue_keys_select_all_remove_and_edit(dl, monkeypatch):
+    """Ctrl+A selects the whole queue, Delete removes the selection (not the
+    song being downloaded), Enter edits the artist/title of one song."""
+    monkeypatch.setattr(video, "list_entries", lambda u, playlist=False: entries(
+        "Blur - Song 2", "Pulp - Common People", "Oasis - Wonderwall"))
+    t = dl.tab
+    t.links.insert("1.0", "https://www.youtube.com/watch?v=x")
+    t.add_links()
+    t.start()                                          # Song 2 is downloading
+    press(dl.root, t.tree, "<Control-a>")
+    assert len(t.tree.selection()) == 3
+    edited = []
+    monkeypatch.setattr(t, "edit", lambda: edited.append(1))
+    press(dl.root, t.tree, "<Return>")                 # three songs: nothing to edit
+    assert edited == []
+    press(dl.root, t.tree, "<Delete>")
+    assert [i["title"] for i in t.items] == ["Song 2"]
+    t.links.insert("1.0", "https://www.youtube.com/watch?v=y")
+    monkeypatch.setattr(video, "list_entries", lambda u, playlist=False: [
+        {"url": "https://www.youtube.com/watch?v=babies", "title": "Pulp - Babies",
+         "uploader": "Chan"}])
+    t.add_links()
+    t.tree.selection_set(t.tree.get_children()[-1])
+    press(dl.root, t.tree, "<Return>")
+    assert edited == [1]
+
+
 def test_skipped_and_stopped_results(dl, monkeypatch):
     monkeypatch.setattr(video, "list_entries", lambda u, playlist=False: entries("A - B"))
     t = dl.tab
@@ -474,6 +515,50 @@ def test_generator_queue_runs_songs_in_turn_and_flags_a_damaged_mp3(
     assert seen["rows"][0][1].startswith("Done") and seen["rows"][1][1].startswith("Failed")
     assert seen["rows"][2][1] == "Stopped"
     assert c.exists()
+
+
+def test_generator_queue_ctrl_a_selects_all_and_delete_removes_them(
+        tmp_path, monkeypatch, no_display_check):
+    """Ctrl+A in the queue selects every song; Remove (or Delete) then takes out
+    all of them but the one being generated."""
+    lib = tmp_path / "lib"
+    for n in ("A - One", "B - Two", "C - Three"):
+        make_song(lib, n)
+    settings.put("library", str(lib))
+    FakeGenJob.made = []
+    monkeypatch.setattr(gui, "Job", FakeGenJob)
+    from tkinter import ttk
+    monkeypatch.setattr(ttk.Progressbar, "start", lambda self, interval=None: None)
+    seen = {}
+
+    def check(root, made):
+        app, inv = made["app"], made["InventoryTab"]
+        assert pump(root, lambda: len(inv.all_rows) == 3)
+        job = FakeGenJob.made[0]
+        for r in inv.all_rows:
+            app.generate(r["entry"])
+        assert pump(root, lambda: len(job.started) == 1)   # A is being generated
+        tree = next(w for w in widgets(root) if w.winfo_class() == "Treeview"
+                    and tuple(w["columns"]) == ("n", "song", "status"))
+        remove = next(w for w in widgets(root) if w.winfo_class() == "TButton"
+                      and w.cget("text") == "Remove")
+        nb = next(w for w in widgets(root) if w.winfo_class() == "TNotebook")
+        nb.select(1)                                         # the Generator tab
+        tree.focus_force()
+        root.update()
+        tree.event_generate("<Control-a>", when="now")
+        root.update()
+        seen["selected"] = len(tree.selection())
+        seen["remove_on"] = remove.instate(["!disabled"])
+        tree.event_generate("<Delete>", when="now")
+        root.update()
+        seen["left"] = [tree.item(i, "values")[1] for i in tree.get_children()]
+        job.finish("done", "")
+
+    run_main_window(monkeypatch, check)
+    assert seen["selected"] == 3
+    assert seen["remove_on"]
+    assert seen["left"] == ["A - One"]               # the running song stays
 
 
 def test_repairs_and_finished_downloads_feed_the_queues(dl, monkeypatch):

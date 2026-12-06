@@ -113,3 +113,32 @@ def test_duet_sections_are_not_out_of_order(tmp_path):
                                          "P2", ": 2 4 10 Oh", ": 20 4 12 yes", "E"])
     assert health.check_song(e) == []
     assert library.read_song(e.folder).duet
+
+
+def test_blank_files_are_found_and_named(tmp_path):
+    """A file of zero bytes where its data should be (an interrupted copy, a
+    failing drive) is damaged: every decoder stops after its first seconds."""
+    good = bytes(range(1, 256)) * 4000                     # ~1 MB, no blank blocks
+    blank = b"ID3\x04" + b"\x01" * 90_000 + b"\0" * 4_000_000   # a tag, a start, then nothing
+    d = tmp_path / "A - B"
+    d.mkdir()
+    (d / "A - B.mp3").write_bytes(blank)
+    (d / "A - B.mp4").write_bytes(good)
+    (d / "A - B.jpg").write_bytes(b"\xff\xd8" + b"\0" * 20_000)
+    assert health.looks_blank(str(d / "A - B.mp3"))
+    assert not health.looks_blank(str(d / "A - B.mp4"))
+    assert health.looks_blank(str(d / "A - B.jpg"))
+    assert not health.looks_blank(str(d / "gone.mp3"))
+    assert not health.looks_blank(str(d / "A - B.jpg")[:-4] + ".nothing")
+    e = library.read_song(str(d))
+    e.issue = "damaged mp3"                       # what a stopped run remembered
+    ps = health.check_song(e)
+    assert [p.damaged for p in ps if p.damaged] == ["mp3", "cover"]
+    assert not any("known issue" in p.text for p in ps)    # said once, by the check
+    assert any("music (mp3) file is damaged" in p.text for p in ps)
+
+
+def test_a_tags_padding_is_not_damage(tmp_path):
+    f = tmp_path / "x.mp3"
+    f.write_bytes(b"ID3\x04" + b"\0" * 10_000 + bytes(range(1, 256)) * 20_000)
+    assert not health.looks_blank(str(f))
