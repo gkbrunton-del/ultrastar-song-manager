@@ -546,3 +546,73 @@ def test_added_column_sorts_newest_first(tmp_path, root):
     assert [r["title"] for r in t.rows] == ["New", "Middle", "Old"]
     t._click(types.SimpleNamespace(x=(x0 + x1) / 2, y=t.HEAD_H / 2))   # again: oldest first
     assert [r["title"] for r in t.rows] == ["Old", "Middle", "New"]
+
+
+def multi_table(root, n=6):
+    from ultrastar.table import Column, Table
+    t = Table(root, [Column("tick", "", 30, kind="select"), Column("title", "Title", 200)])
+    t.frame.pack(fill="both", expand=True)
+    t.multi = True
+    t.canvas.winfo_height = lambda: 600          # withdrawn root: no real size
+    t.set_rows([{"id": f"r{i}", "title": f"Song {i}"} for i in range(n)])
+    t.redraw()
+    ids = [r["id"] for r in t.rows]
+    y = lambda i: t.HEAD_H + t.ROW_H * i + t.ROW_H // 2       # noqa: E731
+    ev = lambda i, state=0, x=120: types.SimpleNamespace(x=x, y=y(i), state=state)  # noqa
+    return t, ids, ev
+
+
+def test_ctrl_a_and_shift_ranges_like_a_file_manager(root):
+    t, ids, ev = multi_table(root)
+    assert t.select_all() == "break" and t.checked == set(ids)          # Ctrl+A
+    t._click(ev(1))                                                     # plain click
+    assert t.checked == {ids[1]}
+    t._click(ev(4, state=0x1))                                          # Shift: 1..4
+    assert t.checked == set(ids[1:5])
+    t._click(ev(2, state=0x1))                     # Shift again: range from 1, shrinks
+    assert t.checked == set(ids[1:3])
+    t._click(ev(5, state=0x4))                     # Ctrl adds one and becomes the anchor
+    t._click(ev(3, state=0x1))                     # Shift keeps the earlier picks
+    assert t.checked == set(ids[1:6])
+    t._click(ev(0))
+    t.move(1, extend=True)                                              # Shift+Down
+    t.move(1, extend=True)
+    assert t.checked == set(ids[0:3]) and t.selected == ids[2]
+    t.move(-1, extend=True)                                             # Shift+Up shrinks
+    assert t.checked == set(ids[0:2])
+    t.move("end", extend=True)                                          # Shift+End
+    assert t.checked == set(ids)
+    t.move(-1)                                    # a plain arrow: just that row again
+    assert t.checked == {ids[4]}
+
+
+def test_drag_over_rows_and_down_the_tick_column(root):
+    t, ids, ev = multi_table(root)
+    t._click(ev(1))
+    t._drag_to(ev(3))                                                   # drag 1 -> 3
+    assert t.checked == set(ids[1:4]) and t.selected == ids[3]
+    t._drag_to(ev(2))                                                   # back up to 2
+    assert t.checked == set(ids[1:3])
+    t._drag = None                                                      # release
+    t._click(ev(5, state=0x4))                                          # Ctrl+click 5
+    t._drag_to(ev(4, state=0x4))                                        # Ctrl+drag adds
+    assert t.checked == set(ids[1:3]) | {ids[4], ids[5]}
+    t._drag = None
+    t.check_all(False)
+    t._click(ev(0, x=15))                                # tick column: tick row 0 ...
+    t._drag_to(ev(2, x=15))                              # ... and every box crossed
+    assert t.checked == set(ids[0:3])
+    t._drag = None
+    t._click(ev(1, x=15))                                # start on a ticked box: untick
+    t._drag_to(ev(2, x=15))
+    assert t.checked == {ids[0]}
+    t._drag = None
+    t._drag_to(ev(5))                                    # no button down: nothing
+    assert t.checked == {ids[0]}
+
+
+def test_ctrl_a_does_nothing_in_a_single_select_table(root):
+    t, ids, ev = multi_table(root)
+    t.multi = False
+    t.select_all()
+    assert not t.checked

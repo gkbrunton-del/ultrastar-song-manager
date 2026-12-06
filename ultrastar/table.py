@@ -9,6 +9,11 @@ visible rows are drawn, so a library of thousands of songs stays quick.
     t.set_rows([{"id": "...", "artist": "Oasis", "cover": True}])
     t.on_select = lambda row: ...        # row dict or None
     t.on_menu = lambda event, row: ...   # right-click on a row
+
+With multi=True the ticks are the selection, as in a file manager: click,
+Ctrl+click (add/remove), Shift+click or Shift+arrows (a range from the last
+clicked row), drag over rows (a range; Ctrl+drag adds), drag down the tick
+column (ticks or unticks every row it crosses), Ctrl+A (every row shown).
 """
 from dataclasses import dataclass
 
@@ -100,10 +105,15 @@ class Table:
         self.on_menu = None
         self.on_activate = None     # Enter key
         self.multi = False          # True: clicking a row ticks just it (Ctrl/Shift add)
+        self.anchor = None          # id a Shift range starts from (the last clicked row)
+        self._base = set()          # ticks kept outside the Shift/drag range
+        self._drag = None           # a drag over rows in progress
         self._xs = []
         c = self.canvas
         c.bind("<Configure>", lambda e: self.redraw())
         c.bind("<Button-1>", self._click)
+        c.bind("<B1-Motion>", self._drag_to)
+        c.bind("<ButtonRelease-1>", lambda e: setattr(self, "_drag", None))
         c.bind("<Button-3>", self._right_click)
         c.bind("<Button-2>", self._right_click)        # macOS
         c.bind("<MouseWheel>", lambda e: self.scroll(-int(e.delta / 120) * 3 or
@@ -113,6 +123,9 @@ class Table:
         for key, step in (("<Up>", -1), ("<Down>", 1), ("<Prior>", "-page"),
                           ("<Next>", "page"), ("<Home>", "home"), ("<End>", "end")):
             c.bind(key, lambda e, s=step: self.move(s))
+            c.bind(key.replace("<", "<Shift-"), lambda e, s=step: self.move(s, extend=True))
+        for key in ("<Control-a>", "<Control-A>"):
+            c.bind(key, lambda e: self.select_all())
         c.bind("<Return>", lambda e: self.on_activate and self.on_activate(self.selected_row()))
         c.bind("<space>", lambda e: self.selected is not None and self.toggle(self.selected))
         # hover text: head_tips[column key] over a header, cell_tip(row, key) over a cell
@@ -169,6 +182,24 @@ class Table:
         if self.on_check:
             self.on_check()
 
+    def select_all(self):
+        """Ctrl+A: tick every row shown now (multi tables only)."""
+        if self.multi:
+            self.check_all(True)
+        return "break"
+
+    def _set_anchor(self, rid, base=()):
+        self.anchor, self._base = rid, set(base)
+
+    def _range(self, i):
+        """The ticks for a range from the anchor row to row i."""
+        a = self.index_of(self.anchor) if self.anchor is not None else None
+        if a is None:
+            a = i
+            self._set_anchor(self.rows[i]["id"], self.checked - {self.rows[i]["id"]})
+        lo, hi = sorted((a, i))
+        return self._base | {r["id"] for r in self.rows[lo:hi + 1]}
+
     def _fire(self):
         if self.on_select:
             self.on_select(self.selected_row())
@@ -224,7 +255,9 @@ class Table:
         self.top = max(0, min(self.top, len(self.rows) - self.visible_rows()))
         self.redraw()
 
-    def move(self, step):
+    def move(self, step, extend=False):
+        """Arrow/Page/Home/End keys; extend (Shift) ticks the range from the
+        anchor row to the new row."""
         if not self.rows:
             return "break"
         i = self.index_of(self.selected) if self.selected is not None else None
@@ -239,8 +272,11 @@ class Table:
             i = (-1 if step > 0 else len(self.rows)) if i is None else i
             i += step
         i = max(0, min(i, len(self.rows) - 1))
-        if self.multi:                          # keyboard: the new row is the selection
+        if self.multi and extend:               # Shift+key: grow/shrink the range
+            self.checked = self._range(i)
+        elif self.multi:                        # keyboard: the new row is the selection
             self.checked = {self.rows[i]["id"]}
+            self._set_anchor(self.rows[i]["id"])
         self.select(self.rows[i]["id"])
         if self.multi and self.on_check:
             self.on_check()
@@ -270,6 +306,7 @@ class Table:
 
     def _click(self, e):
         self.canvas.focus_set()
+        self._drag = None
         col = self._col_at(e.x)
         if e.y < self.HEAD_H:
             if col and col.kind == "select":        # header box: all / none
@@ -280,22 +317,57 @@ class Table:
         row = self._row_at(e.y)
         if row and col and col.kind == "select":
             self.toggle(row["id"])
+            # dragging on from here ticks/unticks every box it crosses
+            self._drag = {"paint": row["id"] in self.checked, "start": self.index_of(row["id"]),
+                          "base": set(self.checked)}
+            self._set_anchor(row["id"], self.checked - {row["id"]})
             return
         if self.multi and row:                  # the ticks are the selection
             state = getattr(e, "state", 0) or 0
-            if state & 0x4:                     # Ctrl: add / remove this row
-                self.checked.symmetric_difference_update({row["id"]})
-            elif state & 0x1 and self.selected is not None and \
-                    self.index_of(self.selected) is not None:   # Shift: a range
-                a, b = sorted((self.index_of(self.selected), self.index_of(row["id"])))
-                self.checked |= {r["id"] for r in self.rows[a:b + 1]}
+            rid = row["id"]
+            if state & 0x1 and self.anchor is not None and \
+                    self.index_of(self.anchor) is not None:     # Shift: a range
+                self.checked = self._range(self.index_of(rid))
+            elif state & 0x4:                   # Ctrl: add / remove this row
+                self.checked.symmetric_difference_update({rid})
+                self._set_anchor(rid, self.checked - {rid})
             else:
-                self.checked = {row["id"]}
-            self.select(row["id"], see=False)
+                self.checked = {rid}
+                self._set_anchor(rid)
+            if not state & 0x1:                 # a drag from here selects a range
+                self._drag = {"paint": None, "start": self.index_of(rid)}
+            self.select(rid, see=False)
             if self.on_check:
                 self.on_check()
             return
         self.select(row["id"] if row else None, see=False)
+
+    def _drag_to(self, e):
+        """Button held down and moved: tick the rows from where it started to
+        the row under the mouse; past the top/bottom edge the table scrolls."""
+        d = self._drag
+        if not d or not self.multi or not self.rows:
+            return
+        h = self.canvas.winfo_height()
+        if e.y < self.HEAD_H:
+            self.scroll(-1)
+        elif e.y > h:
+            self.scroll(1)
+        y = max(self.HEAD_H, min(e.y, h - 1))
+        i = min(self.top + int((y - self.HEAD_H) // self.ROW_H), len(self.rows) - 1)
+        lo, hi = sorted((d["start"], i))
+        crossed = {r["id"] for r in self.rows[lo:hi + 1]}
+        if d["paint"] is None:                  # rows: a range from the anchor
+            new = self._range(i)
+        elif d["paint"]:                        # tick column: tick what it crosses
+            new = d["base"] | crossed
+        else:                                   # ... or untick it
+            new = d["base"] - crossed
+        if new != self.checked or self.selected != self.rows[i]["id"]:
+            self.checked = new
+            self.select(self.rows[i]["id"], see=False)
+            if self.on_check:
+                self.on_check()
 
     def _right_click(self, e):
         self.canvas.focus_set()
