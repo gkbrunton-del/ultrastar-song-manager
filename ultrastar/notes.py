@@ -9,6 +9,64 @@ from .pitch import fold_octaves, seg_pitch, split_pitch_segments
 
 
 _pyphen_cache = {}
+_DIGRAPHS = {"ch", "sh", "th", "ph", "wh", "ck", "gh", "qu"}
+
+
+def split_vowel_groups(word):
+    """English fallback for words pyphen leaves whole ("lasagna", "very",
+    "city", "body"): one syllable per vowel group (y after a consonant is a
+    vowel; a final silent "e"/"es"/"ed" and "-gue"/"-que" are not, but
+    consonant + "le" is: "a-ble"; "'s", "'ll"... stay on the last syllable).
+    A single consonant between groups starts the next syllable, a cluster is
+    split after its first letter (digraphs kept whole): la-sag-na, ve-ry.
+    One vowel group -> the word unchanged."""
+    m = re.match(r"^(.*?)(['’](?:s|ll|d|re|ve|m|t))?$", word, re.I)
+    stem, suffix = m.group(1), m.group(2) or ""
+    low = stem.lower()
+    n = len(low)
+
+    def vowel(i):
+        c = low[i]
+        if c in "aeiou":
+            return True
+        return c == "y" and i > 0 and low[i - 1].isalpha() and low[i - 1] not in "aeiouy"
+
+    isv = [vowel(i) for i in range(n)]
+    groups, i = [], 0
+    while i < n:
+        if isv[i]:
+            j = i
+            while j < n and isv[j]:
+                j += 1
+            groups.append([i, j])
+            i = j
+        else:
+            i += 1
+    if len(groups) >= 2:
+        s, e = groups[-1]
+        tail = low[s:]
+        if (tail in ("e", "es", "ed") and s >= 2 and not isv[s - 1]
+                and not (tail == "e" and low[s - 1] == "l" and not isv[s - 2])):
+            groups.pop()                  # silent e: "lasagne" -> la-sagne
+        elif tail in ("ue", "ues") and low[s - 1] in "gq":
+            groups.pop()                  # "tongue", "unique"
+    if len(groups) < 2:
+        return [word]
+    cuts = []
+    for (_, e1), (s2, _) in zip(groups, groups[1:]):
+        cl = low[e1:s2]
+        if s2 == n - 1 and low[s2] == "e" and cl.endswith("l") and len(cl) >= 2:
+            cuts.append(s2 - 2)           # consonant + "le": a-ble
+        elif len(cl) <= 1 or cl in _DIGRAPHS:
+            cuts.append(e1)
+        elif cl[:2] in _DIGRAPHS:
+            cuts.append(e1 + 2)
+        else:
+            cuts.append(e1 + 1)
+    bounds = [0] + cuts + [n]
+    parts = [stem[a:b] for a, b in zip(bounds, bounds[1:]) if a < b]
+    parts[-1] += suffix
+    return parts
 
 
 def syllabify(word, lang):
@@ -26,6 +84,8 @@ def syllabify(word, lang):
             parts = _pyphen_cache[lang].inserted(core, hyphen="\x00").split("\x00")
     except ImportError:
         pass
+    if len(parts) == 1 and core and lang == "en":
+        parts = split_vowel_groups(core)
     parts[0] = pre + parts[0]
     parts[-1] = parts[-1] + post
     return parts

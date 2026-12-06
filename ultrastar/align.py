@@ -186,6 +186,104 @@ def estimate_lrc_offset(toks, firm, windows, min_lines=3, search=15.0):
     return (0.0 if lo <= 0.0 <= hi else float(np.median(run))), len(diffs)
 
 
+COMMON = set("""a an the and or but so for of to in on at by with from up as it its
+i i'm im i'll ill i've ive i'd id me my mine you you're youre you'll youll your yours
+we we'll well we're were our us he she his her they them their is are was be been
+this that what no not oh yeah all do don't dont just now can will""".split())
+
+
+def weak_anchors(toks, firm, src, asr):
+    """Anchors to doubt when they disagree with the synced lyrics: words
+    spliced in from a second listen (prob 0, `splice_heard`), and common
+    short words ("I'll", "you", "all", "my") matched on their own - no
+    neighbouring lyric word matched the neighbouring Whisper word.  Whisper
+    often hears a different line with the same little words in it
+    (Digsy's Dinner: "I'll pick you up" pinned to a later "I'll pass you").
+    -> set of token indices."""
+    weak = set()
+    n = len(toks)
+    for k in range(n):
+        if firm[k] is None:
+            continue
+        if asr[src[k]].prob <= 0.0:
+            weak.add(k)
+            continue
+        if norm(toks[k][1]) not in COMMON:
+            continue
+        li = toks[k][0]
+        backed = any(0 <= m < n and toks[m][0] == li and firm[m] is not None
+                     and src[m] == src[k] + (m - k) for m in (k - 1, k + 1))
+        if not backed:
+            weak.add(k)
+    return weak
+
+
+def doubt_line_starts(toks, firm, src, asr, win, act=None, start_tol=1.5,
+                      end_tol=0.5):
+    """With synced windows (already clock-offset): drop doubtful anchors
+    (`weak_anchors`) that disagree with their line's window, and pin a line
+    whose start lost its anchors to the window start.
+
+    - a doubtful anchor ending more than `end_tol` s after its window would
+      squeeze the next line (Digsy's "will all go green": "all" was the sung
+      "For" of the next line);
+    - from the start of a line, doubtful anchors are dropped while they
+      disagree with the window start: the first word more than `start_tol` s
+      from it, a later word earlier than that or later than the words before
+      it could take (`_span`) plus `start_tol`;
+    - a line that so lost its first word's anchor gets that word pinned at
+      the window start, or the first singing (`act`) within 1 s after it
+      (after the previous anchor, before the next one in the line).
+    Modifies `firm` in place.  -> (anchors dropped, set of pinned tokens,
+    set of lines that lost anchors)."""
+    weak = weak_anchors(toks, firm, src, asr)
+    lines = {}
+    for k, (li, _) in enumerate(toks):
+        lines.setdefault(li, []).append(k)
+    dropped, pinned, touched = 0, set(), set()
+    for li in sorted(lines):
+        ks = lines[li]
+        ws, we = win[li]
+        for k in ks:
+            if k in weak and firm[k] is not None and firm[k][1] > we + end_tol:
+                firm[k] = None
+                dropped += 1
+                touched.add(li)
+        lost = False
+        for k in ks:
+            if firm[k] is None:
+                continue
+            d = firm[k][0] - ws
+            far = (abs(d) > start_tol if k == ks[0] else
+                   d < -start_tol or d > _span(k - ks[0]) + start_tol)
+            if k in weak and far:
+                firm[k] = None
+                dropped += 1
+                lost = True
+                touched.add(li)
+                continue
+            break
+        first = ks[0]
+        if not lost or firm[first] is not None:
+            continue
+        prev = max((firm[m][1] for m in range(first) if firm[m] is not None), default=0.0)
+        nxt = min((firm[m][0] for m in ks if firm[m] is not None), default=we)
+        t0 = max(ws, prev + 0.02)
+        if act is not None:
+            i0, step = int(t0 / HOP_S), int(1.0 / HOP_S)
+            on = np.flatnonzero(act[i0:i0 + step])
+            if len(on):
+                t0 = (i0 + on[0]) * HOP_S
+        # up to 1 s long, so notes.refine_line_onsets can still find the
+        # breath before the sung onset inside it; the rest of the line needs
+        # 0.15 s a word before the next anchor
+        room = nxt - t0 - 0.15 * (len([m for m in ks if firm[m] is None]) - 1)
+        if room >= 0.3:
+            firm[first] = (t0, t0 + min(1.0, room))
+            pinned.add(first)
+    return dropped, pinned, touched
+
+
 def _span(count):
     """Generous time `count` unanchored words need (seconds)."""
     return 0.6 * count + 0.4
@@ -207,12 +305,14 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
     a = [norm(t) or f"\0a{i}" for i, (_, t) in enumerate(toks)]
     b = [norm(w.text) or f"\0b{i}" for i, w in enumerate(asr)]
     times, firm, hint, extras = [None] * n, [None] * n, [None] * n, []
+    src = [None] * n                      # Whisper word index of each anchor
     for tag, i1, i2, j1, j2 in align_tokens(a, b):
         if tag == "equal":
             for k in range(i2 - i1):
                 s, e = asr[j1 + k].start, asr[j1 + k].end
                 if active_frac(act, s, e) >= 0.25:
                     times[i1 + k] = firm[i1 + k] = (s, e)
+                    src[i1 + k] = j1 + k
         elif tag == "replace":
             s, e = asr[j1].start, asr[j2 - 1].end
             if (i2 - i1) <= 2 * (j2 - j1) + 1 and active_frac(act, s, e) >= 0.25:
@@ -232,7 +332,7 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
     if log and iso:
         log(f"  {iso} Whisper anchors ignored (far from the rest of their line)")
 
-    win = None
+    win, pinned = None, set()
     if windows and len(windows) >= len(first_idx):
         win = list(windows)
         # 1. the LRC clock may be offset from this recording: measure it
@@ -255,9 +355,20 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
             log(f"  {dropped} Whisper anchors ignored (outside their line's window)")
         if stats is not None:
             stats["outside"] = dropped
+        # 3. little words / second-listen words placing a line far from its
+        # synced start: trust the window instead
+        doubted, pinned, touched = doubt_line_starts(toks, firm, src, asr, win, act)
+        for k in range(n):
+            times[k] = firm[k]
+            if toks[k][0] in touched:
+                hint[k] = None     # from the same mismatched stretch
+        if log and (doubted or pinned):
+            log(f"  {doubted} doubtful Whisper anchors ignored (far from the synced line "
+                f"start), {len(pinned)} line start(s) set from the synced lyrics")
 
     if stats is not None:
-        stats["anchored"], stats["words"] = sum(f is not None for f in firm), n
+        stats["anchored"] = sum(f is not None for f in firm) - len(pinned)
+        stats["words"] = n
     prev_end, k = 0.0, 0
     while k < n:
         if times[k] is not None:

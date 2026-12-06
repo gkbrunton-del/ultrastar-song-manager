@@ -400,3 +400,111 @@ def test_a_synced_last_line_fills_its_window_when_sung_on():
     # untimed lyrics keep the old cap (fade-outs, outro guitar)
     words = align.align_lyrics([["first", "line"], ["Lochaber", "no", "more"]], asr, act, 40.0)
     assert [w for w in words if w.line == 1][-1].end < 19.0
+
+
+# ------------------------------ doubtful anchors vs synced line starts ---
+DIGSY = [["What", "a", "life"], ["I'll", "pick", "you", "up", "at", "three"],
+         ["We'll", "have", "lasagna"], ["I'll", "treat", "you", "like", "a", "queen"]]
+DIGSY_WIN = [(10.0, 13.0), (13.0, 16.5), (16.5, 21.0), (21.0, 24.0)]
+
+
+def _digsy_asr(splice_prob=0.0):
+    """Digsy's Dinner verse 1: the main pass heard lines 1 and 4; the second
+    listen heard "...let you walk and I'll pass you by" for lines 2-3 (its
+    unsure first "I'll" left out by splice_heard), so only the late
+    "I'll"/"you" match line 2."""
+    asr = [Word("What", 10.0, 10.3, prob=0.9), Word("a", 10.4, 10.6, prob=0.9),
+           Word("life", 10.7, 11.5, prob=0.9)]
+    for w, s in [("see", 13.4), ("let", 14.5), ("walk", 15.2),
+                 ("and", 15.8), ("I'll", 16.3), ("pass", 16.6), ("you", 17.0),
+                 ("by", 17.5), ("the", 18.1), ("side", 18.8)]:
+        asr.append(Word(w, s, s + 0.3, prob=splice_prob))
+    asr += [Word(w, 21.0 + 0.5 * k, 21.4 + 0.5 * k, prob=0.9)
+            for k, w in enumerate(["I'll", "treat", "you", "like", "a", "queen"])]
+    return sorted(asr, key=lambda w: w.start)
+
+
+def test_spliced_late_line_start_is_pinned_to_its_synced_window():
+    asr = _digsy_asr()
+    msgs = []
+    words = align.align_lyrics(DIGSY, asr, None, 30.0, windows=DIGSY_WIN, log=msgs.append)
+    first = [next(w for w in words if w.line == li and not w.extra) for li in range(4)]
+    assert abs(first[1].start - 13.0) <= 0.3, first[1]       # was the late "I'll" at 16.3
+    assert 16.2 <= first[2].start <= 17.5, first[2]           # "We'll" not crammed late
+    assert first[3].start == pytest.approx(21.0)              # good anchors untouched
+    assert any("doubtful Whisper anchors" in m for m in msgs)
+    pick = next(w for w in words if w.text == "pick")
+    assert pick.start < 15.0                                  # line 2 sung in its window
+
+
+def test_lone_common_word_anchor_is_doubted_but_backed_ones_are_kept():
+    asr = _digsy_asr(splice_prob=0.8)                         # main-pass words this time
+    toks = [(li, t) for li, ln in enumerate(DIGSY) for t in ln]
+    a = [align.norm(t) for _, t in toks]
+    b = [align.norm(w.text) for w in asr]
+    firm, src = [None] * len(toks), [None] * len(toks)
+    for tag, i1, i2, j1, j2 in align.align_tokens(a, b):
+        if tag == "equal":
+            for k in range(i2 - i1):
+                firm[i1 + k] = (asr[j1 + k].start, asr[j1 + k].end)
+                src[i1 + k] = j1 + k
+    weak = align.weak_anchors(toks, firm, src, asr)
+    text = {k: toks[k][1] for k in weak}
+    assert set(text.values()) <= {"I'll", "you"}              # line 2's lone matches
+    assert all(toks[k][0] == 1 for k in weak)
+    # the same lone words in the main pass are doubted too: line 2 is pinned
+    words = align.align_lyrics(DIGSY, asr, None, 30.0, windows=DIGSY_WIN)
+    assert abs(next(w for w in words if w.line == 1).start - 13.0) <= 0.3
+
+
+def test_doubtful_anchor_past_its_window_end_is_dropped():
+    # Digsy's "Then your friends will all go green / For my lasagna": the sung
+    # "For" was heard as "all", which stretched "will" over 1.7 s
+    lyr = [["I'll", "give", "cream"], ["Then", "your", "friends", "will", "all", "go", "green"],
+           ["For", "my", "lasagna"], ["These", "could", "be"], ["But", "I", "don't"]]
+    win = [(7.0, 10.0), (10.0, 13.0), (13.0, 18.0), (18.0, 22.0), (22.0, 26.0)]
+    asr = [Word("I'll", 7.0, 7.3, prob=0.9), Word("give", 7.5, 7.8, prob=0.9),
+           Word("cream", 8.5, 9.0, prob=0.9),
+           Word("you're", 10.6, 10.9, prob=0.8), Word("friends", 11.2, 11.6, prob=0.8),
+           Word("and", 11.7, 11.9, prob=0.6), Word("loved", 12.1, 12.5, prob=0.5),
+           Word("I'll", 12.9, 13.0, prob=0.8), Word("all", 13.6, 13.9, prob=0.6),
+           Word("my", 13.9, 14.2, prob=0.9), Word("lessons", 14.4, 15.0, prob=0.1),
+           Word("These", 18.0, 18.4, prob=0.9), Word("could", 18.5, 18.9, prob=0.9),
+           Word("be", 19.0, 19.4, prob=0.9), Word("But", 22.0, 22.3, prob=0.9),
+           Word("I", 22.4, 22.6, prob=0.9), Word("don't", 22.7, 23.0, prob=0.9)]
+    words = align.align_lyrics(lyr, asr, None, 30.0, windows=win)
+    by = {w.text: w for w in words if not w.extra}
+    assert by["all"].start < 13.0 and by["green"].end <= 13.3 + 1e-6
+    assert by["For"].start < 13.6
+    assert by["will"].end - by["will"].start < 1.0
+
+
+def test_line_start_anchors_untouched_without_synced_windows():
+    asr = _digsy_asr()
+    msgs = []
+    words = align.align_lyrics(DIGSY, asr, None, 30.0, log=msgs.append)
+    assert next(w for w in words if w.line == 1).start == pytest.approx(16.3)
+    assert not any("doubtful" in m for m in msgs)
+
+
+def test_supported_line_start_near_the_window_is_kept():
+    # the first word a second-listen word, but where the synced line starts
+    lyr = [["What", "a", "life"], ["If", "you", "could", "come"]]
+    win = [(10.0, 13.0), (13.0, 16.0)]
+    asr = [Word("What", 10.0, 10.3, prob=0.9), Word("a", 10.4, 10.6, prob=0.9),
+           Word("life", 10.7, 11.5, prob=0.9), Word("If", 13.4, 13.6, prob=0.0),
+           Word("you", 13.7, 13.9, prob=0.0), Word("could", 14.0, 14.3, prob=0.0)]
+    words = align.align_lyrics(lyr, asr, None, 20.0, windows=win)
+    assert next(w for w in words if w.text == "If").start == pytest.approx(13.4)
+
+
+def test_second_listen_line_start_a_little_off_its_window_is_kept():
+    # Sunshine on Leith: LRC line starts are often 1-1.3 s off the singing even
+    # after the clock offset; a right second-listen anchor there must stay
+    lyr = [["What", "a", "life"], ["You", "touched", "it"]]
+    win = [(10.0, 13.0), (13.0, 16.0)]
+    asr = [Word("What", 10.0, 10.3, prob=0.9), Word("a", 10.4, 10.6, prob=0.9),
+           Word("life", 10.7, 11.5, prob=0.9), Word("You", 14.3, 14.5, prob=0.0),
+           Word("touched", 14.6, 15.0, prob=0.0), Word("it", 15.1, 15.3, prob=0.0)]
+    words = align.align_lyrics(lyr, asr, None, 20.0, windows=win)
+    assert next(w for w in words if w.text == "You").start == pytest.approx(14.3)

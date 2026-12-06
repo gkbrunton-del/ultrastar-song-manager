@@ -326,3 +326,30 @@ def test_merge_held_steps_settings_and_longer_part_keeps_its_pitch():
     ns = song()
     assert nt.merge_held_steps(ns, tol=4, min_step=0) == 2
     assert [(n.text, n.t1, n.pitch) for n in ns] == [("was", 1.6, 9)]          # longer part's pitch
+
+
+def test_syllabify_splits_words_pyphen_leaves_whole_by_vowel_groups():
+    pytest.importorskip("pyphen")
+    assert nt.syllabify("lasagna", "en") == ["la", "sag", "na"]
+    assert nt.syllabify("very", "en") == ["ve", "ry"]
+    assert nt.syllabify("city,", "en") == ["ci", "ty,"]
+    assert nt.syllabify("(body)", "en") == ["(bo", "dy)"]
+    assert len(nt.syllabify("lasagne", "en")) >= 2
+
+
+def test_vowel_group_split_keeps_one_syllable_words_whole():
+    for w in ["fire", "queen", "cream", "eyes", "they", "you're", "loved", "lives",
+              "smile", "tongue", "there's", "my", "time's", "strength"]:
+        assert nt.split_vowel_groups(w) == [w], w
+    assert nt.split_vowel_groups("able") == ["a", "ble"]
+    assert nt.split_vowel_groups("body's") == ["bo", "dy's"]
+    assert nt.split_vowel_groups("lasagne") == ["la", "sagne"]
+
+
+def test_syllabify_leaves_pyphen_splits_and_other_languages_alone():
+    pyphen = pytest.importorskip("pyphen")
+    d = pyphen.Pyphen(lang="en_US")
+    for w in ["strawberries", "every", "really", "wanted"]:
+        assert nt.syllabify(w, "en") == d.inserted(w).split("-"), w
+    # an unknown language uses the en_US dictionary but not the English rules
+    assert nt.syllabify("lasagna", "xx") == ["lasagna"]
