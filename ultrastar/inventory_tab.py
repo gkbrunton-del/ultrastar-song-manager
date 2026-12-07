@@ -1923,6 +1923,11 @@ class HealthDialog:
         self.app.run_bg(work, done, broke, progress=self._progress)
 
 
+def match_text(score):
+    from .videocheck import match_text as text
+    return text(score)
+
+
 def res_text(h):
     return f"{h}p" if h else "?"
 
@@ -1962,9 +1967,10 @@ class BetterVideoDialog:
             fill="x")
         box = ttk.Frame(f)
         box.pack(fill="both", expand=True, pady=10)
-        cols = (("song", "Song", 200), ("now", "Now", 56), ("title", "Better video", 270),
-                ("channel", "Channel", 130), ("res", "Picture", 60), ("score", "Match", 100),
-                ("music", "Music", 56), ("len", "Video length", 100), ("link", "Link", 200))
+        cols = (("song", "Song", 190), ("now", "Now", 56), ("title", "Better video", 250),
+                ("channel", "Channel", 120), ("res", "Picture", 60),
+                ("score", "New match", 96), ("cur", "Current match", 104),
+                ("music", "Music", 56), ("len", "Video length", 100), ("link", "Link", 190))
         self.tree = ttk.Treeview(box, columns=[c[0] for c in cols], show="headings",
                                  selectmode="extended")
         for key, title, w in cols:
@@ -1983,10 +1989,26 @@ class BetterVideoDialog:
             import re
             m = re.match(r"-?\d+", v or "")
             return int(m.group()) if m else -1
+        def match_key(v):                   # by the score in brackets; Not recorded last
+            import re
+            m = re.search(r"\((-?\d+)\)", v or "")
+            return int(m.group(1)) if m else -10 ** 6
         # Video length sorts by the new video's length (the one after the arrow)
         self.sorter = TreeSorter(self.tree, {
-            "now": first_int, "res": first_int, "score": first_int,
+            "now": first_int, "res": first_int, "score": match_key, "cur": match_key,
             "music": lambda v: seconds_of(v) or 0, "len": lambda v: seconds_of(v) or 0})
+        from .videocheck import CURRENT_HELP, MATCH_HELP
+        from .widgets import tree_tooltip
+        heads = {"now": "Picture height of the video the song has now",
+                 "res": "Picture height of the better video (counted up to 1080p, what a "
+                        "download gets)",
+                 "score": MATCH_HELP, "cur": CURRENT_HELP,
+                 "music": "Length of the song's music (mp3)",
+                 "len": "Length of the video you have now -> length of the better video "
+                        "(sorts by the better one)",
+                 "link": "The better video on YouTube (Watch plays it)"}
+        tree_tooltip(self.tree, lambda iid, key: self._cell_tip(iid, key, heads),
+                     heading_for=heads.get)
         bottom = ttk.Frame(f)
         bottom.pack(fill="x")
         self.status = ttk.Label(bottom, text="", style="Status.TLabel")
@@ -2027,17 +2049,33 @@ class BetterVideoDialog:
             iid = str(len(self.results))
             self.results[iid] = r
             self.found += 1
-            now = "unknown" if r.score is None else str(r.score)
             from .widgets import mmss
             self.tree.insert("", "end", iid=iid, values=(
                 r.entry.name, res_text(r.height), c.get("title", ""), c.get("channel", ""),
-                res_text(c.get("height")), f"{c.get('score')} (now {now})",
+                res_text(c.get("height")), match_text(c.get("score")), match_text(r.score),
                 mmss(r.music_len), f"{mmss(r.video_len) or '?'} → "
                 f"{mmss(c.get('duration')) or '?'}", c.get("url", "")))
             self.sorter.apply()
         self.status.config(text=f"Searching YouTube: {self.done_n} of {len(self.entries)}, "
                            f"{self.found} better video(s) found")
         self._buttons()
+
+    def _cell_tip(self, iid, key, heads):
+        r = self.results.get(iid)
+        if r is None:
+            return ""
+        if key == "score":
+            return (f"{match_text(r.better.get('score'))}: "
+                    f"{r.better.get('why') or 'no details'}\n\n" + heads["score"])
+        if key == "cur":
+            src = r.source or {}
+            if r.score is None:
+                return heads["cur"]
+            return (f"{match_text(r.score)}: {src.get('title', '')} ({src.get('how', '')})"
+                    f"\n{src.get('url', '')}")
+        if key == "title":
+            return r.better.get("title", "")
+        return ""
 
     def _finished(self, results):
         self.running = False

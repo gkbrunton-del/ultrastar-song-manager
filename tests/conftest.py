@@ -29,6 +29,15 @@ def _no_online_year_genre(monkeypatch):
                         lambda artist, title, log=None: {"year": "", "genre": "", "source": ""})
 
 
+@pytest.fixture(autouse=True)
+def _no_video_probing(monkeypatch):
+    """The test songs' videos are a byte of text: the Inventory's background
+    video measuring (library.fill_res) would start ffprobe/ffmpeg/OpenCV on
+    each.  Tests that measure videos patch probe_video themselves."""
+    from ultrastar.sources import audio_extract
+    monkeypatch.setattr(audio_extract, "probe_video", lambda path, ffmpeg=None: (None, None))
+
+
 class _MemoryVault:
     """Stands in for Windows Credential Manager: tests never write to it."""
 

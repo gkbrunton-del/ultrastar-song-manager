@@ -37,6 +37,35 @@ class Result:
     source: dict = field(default_factory=dict)
 
 
+LEVELS = (("High", 70), ("Medium", 45), ("Low", None))     # ytmatch.confidence
+
+MATCH_HELP = (
+    "How well a YouTube video fits the song, as the app scores every search result:\n"
+    "  + all the title's words in the video title (30), the artist's own channel (25)\n"
+    "    or the artist in the title (15), a VEVO / official audio channel (12 / 8)\n"
+    "  + 'official video' / 'official audio' in the title (up to 40)\n"
+    "  + a length close to the song's music (20 within 6 s), views (up to 10)\n"
+    "  - live, cover, karaoke, remix, lyrics, sped up... (unless the song is called so)\n"
+    f"High = {LEVELS[0][1]} or more, Medium = {LEVELS[1][1]}-{LEVELS[0][1] - 1}, "
+    "Low = below.\n\n"
+    "A video is listed only when it matches at least as well as your current video "
+    "(High when that isn't known), is within 6 s of the song's music and has a sharper "
+    "picture.")
+CURRENT_HELP = (
+    "How well the video you have now matches, scored the same way.\n"
+    "Not recorded: the app didn't keep which YouTube video this song's video came "
+    "from (songs downloaded before this version, or added by hand), so a better "
+    "one must score High.  Videos downloaded from now on are remembered.")
+
+
+def match_text(score):
+    """'High (123)' for a score, 'Not recorded' for None."""
+    if score is None:
+        return "Not recorded"
+    from .sources.ytmatch import confidence
+    return f"{confidence(score)} ({score})"
+
+
 def _key(folder):
     return os.path.normcase(os.path.abspath(folder))
 

@@ -101,16 +101,19 @@ class Tooltip:
         self.tip, self.shown = None, None
 
 
-def tree_tooltip(tree, text_for):
-    """Tooltip per cell: text_for(iid, column_key) -> str ('' = none)."""
+def tree_tooltip(tree, text_for, heading_for=None):
+    """Tooltip per cell: text_for(iid, column_key) -> str ('' = none); over
+    a column heading, heading_for(column_key) when given."""
     def text(e):
-        iid = tree.identify_row(e.y)
         col = tree.identify_column(e.x)            # '#3'
-        if not iid or not col:
-            return ""
         try:
             key = tree["columns"][int(col[1:]) - 1]
-        except (ValueError, IndexError):
+        except (ValueError, IndexError, TypeError):
+            return ""
+        if tree.identify_region(e.x, e.y) == "heading":
+            return heading_for(key) if heading_for else ""
+        iid = tree.identify_row(e.y)
+        if not iid:
             return ""
         return text_for(iid, key)
     return Tooltip(tree, text, per_event=True)

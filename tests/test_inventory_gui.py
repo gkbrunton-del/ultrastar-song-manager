@@ -1063,7 +1063,7 @@ def test_better_videos_lists_finds_and_queues_the_chosen(tmp_path, root, monkeyp
     bd = inv._better_dialog
     assert [r.entry.name for r in bd.results.values()] == ["A - One"]
     assert bd.tree.item("0", "values")[1:2] == ("360p",)
-    assert bd.tree.item("0", "values")[4:6] == ("1080p", "90 (now unknown)")
+    assert bd.tree.item("0", "values")[4:7] == ("1080p", "High (90)", "Not recorded")
     assert bd.status.cget("text") == ("Checked 2 song(s): 1 better video(s); 1 without a "
                                       "video left to Repair")
     assert bd.replace_btn.instate(["disabled"]) and bd.stop_btn.instate(["disabled"])
@@ -1226,3 +1226,39 @@ def test_resolution_column_fills_in_sorts_and_filters(tmp_path, root, monkeypatc
     inv.query.set("res=")
     inv.refilter()
     assert [r["title"] for r in inv.table.rows] == ["Novideo"]
+
+
+def test_better_videos_match_levels_tooltips_and_sorting(tmp_path, root, monkeypatch):
+    """The match columns say High / Medium / Low with the score, the current
+    video "Not recorded" when the app doesn't know it; tooltips explain."""
+    from ultrastar import videocheck
+    for n in ("A - One", "B - Two"):
+        song(tmp_path, n)
+        (tmp_path / n / f"{n}.mp4").write_bytes(b"x")
+    app, inv = _inventory(tmp_path, root)
+    scores = {"A - One": (123, None), "B - Two": (60, 50)}
+
+    def check(e):
+        new, cur = scores[e.name]
+        return videocheck.Result(e, height=360, score=cur, source={"title": "Old", "how":
+                                 "remembered download", "url": "o"} if cur else {},
+                                 better={"url": "u", "title": "t", "channel": "c",
+                                         "score": new, "height": 720, "why": "title matches"})
+    monkeypatch.setattr(videocheck, "check_song", check)
+    bd = inv.better_videos([r["entry"] for r in inv.all_rows])
+    t = bd.tree
+    vals = {t.set(i, "song"): (t.set(i, "score"), t.set(i, "cur")) for i in t.get_children()}
+    assert vals == {"A - One": ("High (123)", "Not recorded"),
+                    "B - Two": ("Medium (60)", "Medium (50)")}
+    bd.sorter.sort("score")
+    assert [t.set(i, "song") for i in t.get_children()] == ["B - Two", "A - One"]
+    bd.sorter.sort("cur", desc=True)
+    assert [t.set(i, "song") for i in t.get_children()] == ["B - Two", "A - One"]
+    assert t.heading("cur", "text") == "Current match  ▼"
+    iid = next(i for i in t.get_children() if t.set(i, "song") == "A - One")
+    assert "didn't keep which YouTube video" in bd._cell_tip(iid, "cur", {"cur":
+                                                             videocheck.CURRENT_HELP})
+    tip = bd._cell_tip(iid, "score", {"score": videocheck.MATCH_HELP})
+    assert tip.startswith("High (123): title matches") and "High = 70 or more" in tip
+    assert videocheck.match_text(44) == "Low (44)" and videocheck.match_text(None) ==         "Not recorded"
+    bd.win.destroy()
