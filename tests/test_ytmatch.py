@@ -93,3 +93,21 @@ def test_nothing_sensible_found_gives_no_best(monkeypatch):
     monkeypatch.setattr(ytmatch, "search", lambda q, n=6: [
         cand("Totally different song reaction", "x", 600)])
     assert ytmatch.find("Oasis", "Wonderwall", 258)["best"] is None
+
+
+def test_age_restricted_videos_are_ranked_out(monkeypatch):
+    cands = [{"url": "https://www.youtube.com/watch?v=aaaaaaaaaaa", "title": "Nirvana - On A "
+              "Plain (Audio)", "channel": "Nirvana", "duration": 196},
+             {"url": "https://www.youtube.com/watch?v=bbbbbbbbbbb", "title": "Nirvana - On A "
+              "Plain (Official Audio)", "channel": "NirvanaVEVO", "duration": 196},
+             {"url": "https://www.youtube.com/watch?v=ccccccccccc", "title": "Nirvana - On A "
+              "Plain", "channel": "x", "duration": 196, "age_limit": 18}]
+    monkeypatch.setattr(ytmatch, "search", lambda q, n=6: [dict(c) for c in cands])
+    m = ytmatch.find("Nirvana", "On a plain", 196)
+    best = m["best"]["url"]
+    assert {c["url"]: c["age_restricted"] for c in m["candidates"]}[cands[2]["url"]]
+    ytmatch.mark_restricted(best)                       # a download found out
+    m2 = ytmatch.find("Nirvana", "On a plain", 196)
+    assert m2["best"]["url"] not in (best, cands[2]["url"])
+    assert ytmatch.next_match("Nirvana", "On a plain", [m2["best"]["url"]]) is None
+    assert ytmatch.video_id("https://youtu.be/ccccccccccc?t=3") == "ccccccccccc"

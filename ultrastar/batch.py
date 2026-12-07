@@ -124,6 +124,39 @@ def usdb_chart(item, log, client=None):
         return None
 
 
+AUTO_TRIES = 3      # an automatically picked video that's age-restricted: the next matches
+
+
+def fetch_video(url, stem, status, ffmpeg, log, auto=None, tries=AUTO_TRIES):
+    """video.download, and when the video was picked automatically (auto =
+    (artist, title)) and YouTube wants a signed-in adult for it, the next
+    match from the same search (ytmatch.next_match), up to `tries` videos.
+    Every age-restricted video is remembered (ytmatch.mark_restricted).  A
+    video picked by hand is never swapped: its AgeRestricted error says to
+    pick another.  -> (url used, path, info)."""
+    from .sources import ytmatch
+    tried = []
+    while True:
+        try:
+            path, info = video.download(url, stem, progress=status, ffmpeg=ffmpeg)
+            return url, path, info
+        except video.AgeRestricted:
+            ytmatch.mark_restricted(url)
+            tried.append(url)
+            nxt = ytmatch.next_match(*auto, tried) if auto and len(tried) < tries else None
+            if nxt is None:
+                if auto:
+                    raise video.AgeRestricted(
+                        f"The {len(tried)} best YouTube match(es) for this song are "
+                        "age-restricted, so they can't be downloaded without signing in. "
+                        "Pick another video (Replace Video...).") from None
+                raise
+            log(f"  {url} is age-restricted, trying the next match: "
+                f"{nxt.get('title', '')} ({nxt['url']})")
+            url = nxt["url"]
+            status("Downloading")
+
+
 def process_item(item, log=print):
     """item: dict(url, artist, title, year, genre, library, key, generate, opts).
     Year/genre (from Music Search, else looked up online) go into the MP3's
@@ -165,9 +198,11 @@ def process_item(item, log=print):
             raise RuntimeError("ffmpeg not found (winget install Gyan.FFmpeg)")
         status("Downloading")
         log(f"Downloading {url}")
+        # a video Music Search picked (not by hand) may give way to the next match
+        auto = (artist, title) if item.get("auto_video") and url == item["url"] else None
         try:
-            path, info = video.download(url, os.path.join(work, "download"),
-                                        progress=status, ffmpeg=ffmpeg)
+            url, path, info = fetch_video(url, os.path.join(work, "download"), status,
+                                          ffmpeg, log, auto)
         except video.DownloadFailed as e:
             if not item["url"] or url == item["url"]:
                 raise
@@ -247,6 +282,7 @@ def repair_item(item, log=print):
         raise FileNotFoundError(f"song folder not found: {folder}")
     name = os.path.basename(os.path.normpath(folder))
     url = item.get("url") or ""
+    auto = None if url else (e.artist, e.title)
     if not url:
         status("Finding the video")
         best = ytmatch.find(e.artist, e.title)["best"]
@@ -264,8 +300,8 @@ def repair_item(item, log=print):
             raise RuntimeError("ffmpeg not found (winget install Gyan.FFmpeg)")
         status("Downloading")
         log(f"Downloading {url}")
-        path, info = video.download(url, os.path.join(work, "download"),
-                                    progress=status, ffmpeg=ffmpeg)
+        url, path, info = fetch_video(url, os.path.join(work, "download"), status, ffmpeg,
+                                      log, auto)
         if "mp3" in need:
             status("Extracting MP3")
             new["mp3"] = audio_extract.extract_mp3(path, os.path.join(work, name + ".mp3"),

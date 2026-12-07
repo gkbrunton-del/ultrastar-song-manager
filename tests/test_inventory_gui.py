@@ -1114,3 +1114,23 @@ def test_health_check_offers_better_videos_for_its_songs(tmp_path, root, monkeyp
     assert seen == ["A - One"]                    # B has no video: left to Repair
     inv._better_dialog.win.destroy()
     hd.win.destroy()
+
+
+def test_replace_video_dialog_greys_out_age_restricted_videos(tmp_path, root, monkeypatch):
+    from ultrastar.sources import video, ytmatch
+    song(tmp_path, "A - One")
+    cands = [{"url": "https://www.youtube.com/watch?v=a", "title": "A - One", "channel": "A",
+              "duration": 200, "why": "official", "age_restricted": True}]
+    monkeypatch.setattr(ytmatch, "find", lambda a, t, length=0: {
+        "best": None, "candidates": cands, "chosen": False})
+    queued = []
+    app, inv = _inventory(tmp_path, root, queue_repair=lambda *a: queued.append(a) or 1)
+    inv.table.select(inv.table.rows[0]["id"])
+    dlg = inventory_tab.ReplaceVideoDialog(app, inv.entry(), lambda t: None)
+    assert dlg.tree.item("0", "values")[3] == "age-restricted: can't be downloaded"
+    assert dlg.tree.item("0", "tags") == ("off",)
+    dlg.tree.selection_set("0")
+    root.update()
+    dlg.use()
+    assert queued == [] and dlg.msg.cget("text") == video.AGE_RESTRICTED
+    dlg.win.destroy()

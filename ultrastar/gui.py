@@ -937,13 +937,13 @@ def run_gui():
     app.generation_finished = inventory.generation_finished
     downloads = DownloadsTab(tabs["dl"], app)
 
-    def queue_download(url, artist, title, year="", genre="", usdb_id=None):
+    def queue_download(url, artist, title, year="", genre="", usdb_id=None, auto=False):
         """Music Search -> the Downloads queue, named as the chart list names it
         (year/genre from the list; what's missing is looked up online; a USDB
         row brings its song id, so its chart is used)."""
         added = bool(downloads.add_entry({"url": url, "title": f"{artist} - {title}",
                                           "uploader": ""}, artist, title, year, genre,
-                                         usdb_id=usdb_id))
+                                         usdb_id=usdb_id, auto_video=auto))
         if added:
             downloads.log(f"Added from Music Search: {artist} - {title}")
             downloads.status.config(text="Press Start to download the queue.")

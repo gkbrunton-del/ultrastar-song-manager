@@ -58,7 +58,7 @@ def ms(tmp_path, monkeypatch):
                         lambda source, value, limit, key="", progress=None: list(ROWS))
     app = types.SimpleNamespace(
         root=root, library=lambda: str(lib), run_bg=run_bg,
-        queue_download=lambda url, a, t, y="", g="": (queued.append((url, a, t)),
+        queue_download=lambda url, a, t, y="", g="", **k: (queued.append((url, a, t)),
                                                       extras.append((y, g)))[0] or True,
         queued_songs=lambda: [(a, t) for _u, a, t in queued])
     frame = tk.Frame(root)

@@ -101,6 +101,18 @@ def is_unavailable(text):
         or "not available in your country" in t
 
 
+AGE_RESTRICTED = ("This video is age-restricted on YouTube, so it can't be downloaded "
+                  "without signing in. Pick another one.")
+
+
+def is_age_restricted(text):
+    """YouTube plays the video only to a signed-in adult.  The app never signs
+    in to YouTube (no cookies), so such a video can't be downloaded."""
+    t = str(text).lower()
+    return any(k in t for k in ("confirm your age", "age-restricted", "age restricted",
+                                "inappropriate for some users"))
+
+
 def explain_error(err):
     """A yt-dlp failure as a message that says what to do.  The first line is
     short: the Downloads tab shows it in the song's row."""
@@ -111,6 +123,8 @@ def explain_error(err):
         return ("YouTube won't play this video here (unavailable, removed or blocked in "
                 "your country) - choose another video for the song\n"
                 f"  (yt-dlp said: {text})")
+    if is_age_restricted(text):
+        return AGE_RESTRICTED
     if not is_forbidden(err):
         return f"Download failed: {text}"
     lines = ["YouTube refused the download (HTTP 403 Forbidden) - update yt-dlp and try again",
@@ -127,7 +141,24 @@ def explain_error(err):
 
 
 class DownloadFailed(RuntimeError):
-    """A download yt-dlp couldn't do; the message says what to do about it."""
+    """A download yt-dlp couldn't do; the message says what to do about it
+    (no traceback needed: worker.py shows just the message)."""
+    expected = True
+
+
+class AgeRestricted(DownloadFailed):
+    """YouTube wants a signed-in adult for this video: another video is needed
+    (batch.py tries the next match when the video was picked automatically)."""
+
+    def __init__(self, msg=AGE_RESTRICTED):
+        super().__init__(msg)
+
+
+def _failed(err):
+    """yt-dlp's DownloadError -> DownloadFailed (AgeRestricted for an age check)."""
+    if is_age_restricted(err):
+        return AgeRestricted()
+    return DownloadFailed(explain_error(err))
 
 
 def list_entries(url, playlist=False):
@@ -157,9 +188,14 @@ def list_entries(url, playlist=False):
 
 def max_height(url):
     """Tallest picture (pixels) the video offers, from yt-dlp's format list
-    (nothing downloaded); 0 when it can't tell."""
-    with _ydl({"skip_download": True, "noplaylist": True}) as y:
-        info = y.extract_info(single_video_url(url), download=False)
+    (nothing downloaded); 0 when it can't tell.  Raises AgeRestricted for a
+    video YouTube shows only to signed-in adults."""
+    from yt_dlp.utils import DownloadError
+    try:
+        with _ydl({"skip_download": True, "noplaylist": True}) as y:
+            info = y.extract_info(single_video_url(url), download=False)
+    except DownloadError as e:
+        raise _failed(e) from None
     hs = [f.get("height") or 0 for f in (info or {}).get("formats") or []
           if (f.get("vcodec") or "none") != "none"]
     return int(max(hs + [(info or {}).get("height") or 0]))
@@ -217,7 +253,7 @@ def download(url, stem, progress=lambda msg: None, ffmpeg=None, fmt=FORMAT):
                 except Exception:
                     pass
                 continue
-            raise DownloadFailed(explain_error(e)) from None
+            raise _failed(e) from None
     vcodec = info.get("vcodec") or ""
     for f in info.get("requested_formats") or []:
         if f.get("vcodec") not in (None, "none"):

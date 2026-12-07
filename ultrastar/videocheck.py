@@ -87,7 +87,7 @@ def music_length(e):
 def check_song(e, find=None, height_of=None, probe=None):
     """-> Result for one library.SongEntry.  find / height_of / probe stand
     in for ytmatch.find, candidate_height and audio_extract.probe_video."""
-    from .sources import audio_extract, ytmatch
+    from .sources import audio_extract, video, ytmatch
     find = find or ytmatch.find
     height_of = height_of or candidate_height
     probe = probe or audio_extract.probe_video
@@ -116,9 +116,15 @@ def check_song(e, find=None, height_of=None, probe=None):
             break
         if src and c.get("url") == src.get("url"):
             continue
+        if c.get("age_restricted") or ytmatch.is_restricted(c):
+            continue                     # can't be downloaded without signing in
         if length and abs((c.get("duration") or 0) - length) > LENGTH_TOL:
             continue
-        ch = min(int(height_of(c["url"]) or 0), MAX_HEIGHT)
+        try:
+            ch = min(int(height_of(c["url"]) or 0), MAX_HEIGHT)
+        except video.AgeRestricted:
+            ytmatch.mark_restricted(c["url"])
+            continue
         if ch > r.height:
             r.better = dict(c, height=ch)
             return r

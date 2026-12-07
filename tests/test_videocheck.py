@@ -117,3 +117,18 @@ def test_ffmpeg_info_gives_height_and_length():
             "(avc1 / 0x31637661), yuv420p(tv, bt709), 1280x720 [SAR 1:1 DAR 16:9], 25 fps\n")
     assert audio_extract.parse_ffmpeg_info(text) == (720, 258.52)
     assert audio_extract.parse_ffmpeg_info("nothing") == (None, None)
+
+
+def test_age_restricted_candidates_are_never_suggested(tmp_path, monkeypatch):
+    from ultrastar.sources import video
+    e = entry(tmp_path)
+    marked = dict(OFFICIAL, age_restricted=True)
+    r, asked = run(e, [marked], {OFFICIAL["url"]: 1080}, monkeypatch=monkeypatch)
+    assert r.better is None and asked == []
+
+    def height_of(url):
+        raise video.AgeRestricted()
+    monkeypatch.setattr(videocheck, "music_length", lambda e: 258.0)
+    r = videocheck.check_song(e, find=lambda a, t, length=0: {"candidates": [dict(OFFICIAL)]},
+                              height_of=height_of, probe=lambda p: (360, 258.0))
+    assert r.better is None and ytmatch.is_restricted(OFFICIAL)     # remembered

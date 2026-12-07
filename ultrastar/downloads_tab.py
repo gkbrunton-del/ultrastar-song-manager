@@ -327,7 +327,8 @@ class DownloadsTab:
         from .credentials import has_valid_login
         self.usdb_cb.state(["!disabled"] if has_valid_login("usdb") else ["disabled"])
 
-    def add_entry(self, e, artist=None, title=None, year="", genre="", usdb_id=None):
+    def add_entry(self, e, artist=None, title=None, year="", genre="", usdb_id=None,
+                  auto_video=False):
         """Queue one video ({"url", "title", "uploader"}). -> 1 if added.
         artist/title name the song (Music Search knows them); else they are
         guessed from the video's title.  Year/genre not given are looked up
@@ -341,6 +342,8 @@ class DownloadsTab:
               "year": str(year or ""), "genre": genre or "",
               "video_title": e.get("title", ""), "state": "waiting", "status": "Waiting",
               "usdb_id": usdb_id}
+        if auto_video:          # found by a search, not picked: batch may try the next match
+            it["auto_video"] = True
         self.next_key += 1
         self.items.append(it)
         self.check_exists(it)

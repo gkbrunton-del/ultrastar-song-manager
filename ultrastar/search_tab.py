@@ -732,6 +732,8 @@ class SearchTab:
             if not r["match"]:
                 continue
             extra = {"usdb_id": r["usdb_id"]} if r.get("usdb_id") else {}
+            if not r.get("chosen"):
+                extra["auto"] = True     # picked by the search: may give way to the next match
             if self.app.queue_download(r["match"]["url"], r["artist"], r["title"],
                                        r.get("year", ""), r.get("genre", ""), **extra):
                 n += 1

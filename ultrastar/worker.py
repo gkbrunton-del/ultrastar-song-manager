@@ -38,7 +38,10 @@ def _child(target, opts, q):
         q.put(("done", result or ""))
     except BaseException as e:  # noqa: B902 - report everything to the GUI
         import traceback
-        q.put(("error", f"{e}\n{traceback.format_exc()}"))
+        # an error that explains itself (a video YouTube won't let us download)
+        # needs no traceback in the log
+        q.put(("error", str(e) if getattr(e, "expected", False)
+               else f"{e}\n{traceback.format_exc()}"))
 
 
 def kill_tree(pid):

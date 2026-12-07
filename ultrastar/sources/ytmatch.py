@@ -144,12 +144,44 @@ def search(query, n=SEARCH_RESULTS):
     for e in (info or {}).get("entries") or []:
         if not e or not e.get("id"):
             continue
-        out.append({"url": f"https://www.youtube.com/watch?v={e['id']}", "id": e["id"],
-                    "title": e.get("title") or "",
-                    "channel": e.get("channel") or e.get("uploader") or "",
-                    "duration": int(e.get("duration") or 0),
-                    "views": int(e.get("view_count") or 0)})
+        c = {"url": f"https://www.youtube.com/watch?v={e['id']}", "id": e["id"],
+             "title": e.get("title") or "",
+             "channel": e.get("channel") or e.get("uploader") or "",
+             "duration": int(e.get("duration") or 0),
+             "views": int(e.get("view_count") or 0)}
+        if e.get("age_limit"):            # the search says so (not always given)
+            c["age_limit"] = int(e["age_limit"])
+        out.append(c)
     return out
+
+
+RESTRICTED = "yt_age_restricted"      # webcache: videos found to need a signed-in adult
+
+
+def video_id(url):
+    m = re.search(r"(?:v=|youtu\.be/|shorts/)([\w-]{6,})", url or "")
+    return m.group(1) if m else (url or "")
+
+
+def mark_restricted(url):
+    """Remember that YouTube wants a signed-in adult for this video: later
+    searches rank it out (no download, no Better Video suggestion)."""
+    webcache.put(RESTRICTED, video_id(url), True)
+
+
+def is_restricted(cand):
+    """Age-restricted: the search said so (age_limit >= 18) or a download found out."""
+    return (cand.get("age_limit") or 0) >= 18 or bool(
+        webcache.get(RESTRICTED, video_id(cand.get("url", ""))))
+
+
+def next_match(artist, title, tried=(), length=0):
+    """The best candidate for the song that isn't age-restricted, scores above
+    0 (the same rule as find's best) and isn't one of the urls tried; None."""
+    for c in find(artist, title, length)["candidates"]:
+        if c["score"] > 0 and not c.get("age_restricted") and c["url"] not in tried:
+            return c
+    return None
 
 
 def cache_key(artist, title):
@@ -175,11 +207,12 @@ def find(artist, title, length=0, use_cache=True):
         hit = {"v": CACHE_VERSION, "candidates": cands, "chosen": prev.get("chosen"),
                "chosen_cand": prev.get("chosen_cand")}
         webcache.put("youtube", key, hit)
-    cands = hit["candidates"]
+    cands = [dict(c, age_restricted=is_restricted(c)) for c in hit["candidates"]]
     chosen = next((c for c in cands if c["url"] == hit.get("chosen")), None)
     if chosen is None and hit.get("chosen_cand"):
         chosen = hit["chosen_cand"]
-    best = chosen or next((c for c in cands if c["score"] > 0), None)
+    best = chosen or next((c for c in cands if c["score"] > 0 and not c["age_restricted"]),
+                          None)
     return {"best": best, "candidates": cands, "chosen": chosen is not None}
 
 

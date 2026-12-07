@@ -302,3 +302,94 @@ def test_put_in_place_never_leaves_the_song_without_the_file(tmp_path, monkeypat
     with pytest.raises(PermissionError):
         batch.put_in_place(str(new), str(dst), [str(old)], logs.append)
     assert old.read_bytes() == b"old" and (folder / "A - B.mp3.new").read_bytes() == b"new"
+
+
+def _age_download(monkeypatch, calls, bad):
+    from ultrastar.sources import video
+    real = batch.video.download
+
+    def download(url, stem, progress, ffmpeg):
+        calls.append(url)
+        if url in bad:
+            raise video.AgeRestricted()
+        return real(url, stem, progress, ffmpeg)
+    monkeypatch.setattr(batch.video, "download", download)
+
+
+def _two_matches(monkeypatch):
+    from ultrastar.sources import ytmatch
+    cands = [{"url": "https://www.youtube.com/watch?v=age11111111", "title": "Audio",
+              "score": 90, "age_restricted": False},
+             {"url": "https://www.youtube.com/watch?v=ok222222222", "title": "Official Audio",
+              "score": 80, "age_restricted": False},
+             {"url": "https://www.youtube.com/watch?v=bad33333333", "title": "x", "score": -5,
+              "age_restricted": False}]
+
+    def find(a, t, length=0):
+        cs = [dict(c, age_restricted=ytmatch.is_restricted(c)) for c in cands]
+        return {"best": next(c for c in cs if not c["age_restricted"]), "candidates": cs}
+    monkeypatch.setattr(ytmatch, "find", find)
+    return cands
+
+
+def test_repair_tries_the_next_match_when_the_picked_video_is_age_restricted(tmp_path,
+                                                                            monkeypatch):
+    from ultrastar.sources import ytmatch
+    calls, logs = [], []
+    fake_sources(monkeypatch, [])
+    cands = _two_matches(monkeypatch)
+    _age_download(monkeypatch, calls, {cands[0]["url"]})
+    folder = tmp_path / "Nirvana - On a plain"
+    folder.mkdir()
+    (folder / "Nirvana - On a plain.mp3").write_bytes(b"m")
+    monkeypatch.setattr(batch, "video_gap", lambda *a, **k: 0.0)
+    batch.process_item({"repair": str(folder), "need": ["video"], "url": "",
+                        "library": str(tmp_path)}, logs.append)
+    assert calls == [cands[0]["url"], cands[1]["url"]]
+    assert any("is age-restricted, trying the next match: Official Audio" in m for m in logs)
+    assert ytmatch.is_restricted({"url": cands[0]["url"]})          # remembered
+    from ultrastar import library, videocheck
+    assert videocheck.current_source(library.read_song(str(folder)))["url"] == cands[1]["url"]
+
+
+def test_a_hand_picked_age_restricted_video_is_not_swapped(tmp_path, monkeypatch):
+    from ultrastar.sources import video
+    calls = []
+    fake_sources(monkeypatch, [])
+    cands = _two_matches(monkeypatch)
+    _age_download(monkeypatch, calls, {cands[0]["url"]})
+    folder = tmp_path / "A - B"
+    folder.mkdir()
+    (folder / "A - B.mp3").write_bytes(b"m")
+    with pytest.raises(video.AgeRestricted, match="Pick another one"):
+        batch.process_item({"repair": str(folder), "need": ["video"], "url": cands[0]["url"],
+                            "library": str(tmp_path)}, lambda m: None)
+    assert calls == [cands[0]["url"]]
+
+
+def test_every_match_age_restricted_says_so(tmp_path, monkeypatch):
+    from ultrastar.sources import video
+    calls = []
+    fake_sources(monkeypatch, [])
+    cands = _two_matches(monkeypatch)
+    _age_download(monkeypatch, calls, {c["url"] for c in cands})
+    folder = tmp_path / "A - B"
+    folder.mkdir()
+    (folder / "A - B.mp3").write_bytes(b"m")
+    with pytest.raises(video.AgeRestricted, match="2 best YouTube match"):
+        batch.process_item({"repair": str(folder), "need": ["video"], "url": "",
+                            "library": str(tmp_path)}, lambda m: None)
+    assert calls == [cands[0]["url"], cands[1]["url"]]   # never one scoring below 0
+
+
+def test_a_music_search_pick_gives_way_to_the_next_match(tmp_path, monkeypatch):
+    calls = []
+    fake_sources(monkeypatch, [])
+    cands = _two_matches(monkeypatch)
+    _age_download(monkeypatch, calls, {cands[0]["url"]})
+    monkeypatch.setattr(batch, "tag_year_genre", lambda *a, **k: {})
+    monkeypatch.setattr(batch, "check_lyrics", lambda *a, **k: None)
+    res = batch.process_item({"url": cands[0]["url"], "auto_video": True, "artist": "A",
+                              "title": "B", "library": str(tmp_path), "generate": False,
+                              "opts": None}, lambda m: None)
+    assert calls == [cands[0]["url"], cands[1]["url"]] and res == str(tmp_path / "A - B")

@@ -156,3 +156,20 @@ def test_poll_and_stop_never_wait_on_the_process(monkeypatch):
             break
         time.sleep(0.02)
     assert killed == [4242]
+
+
+def test_an_error_that_explains_itself_has_no_traceback(monkeypatch):
+    from ultrastar.sources import video
+
+    def boom(opts, log):
+        raise video.AgeRestricted()
+
+    def other(opts, log):
+        raise ValueError("bug")
+    got = []
+    q = type("Q", (), {"put": lambda self, x: got.append(x)})()
+    for fn in (boom, other):
+        monkeypatch.setattr(worker, "_resolve", lambda target, fn=fn: fn)
+        worker._child("x:y", None, q)
+    assert got[0] == ("error", video.AGE_RESTRICTED)
+    assert got[1][0] == "error" and "Traceback" in got[1][1]

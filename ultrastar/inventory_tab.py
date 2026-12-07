@@ -1162,7 +1162,10 @@ class ReplaceVideoDialog:
                 n = int(c.get("duration") or 0)
                 self.tree.insert("", "end", iid=str(i), values=(
                     c.get("title", ""), c.get("channel", ""),
-                    f"{n // 60}:{n % 60:02d}" if n else "", c.get("why", "")))
+                    f"{n // 60}:{n % 60:02d}" if n else "",
+                    "age-restricted: can't be downloaded" if c.get("age_restricted")
+                    else c.get("why", "")), tags=("off",) if c.get("age_restricted") else ())
+            self.tree.tag_configure("off", foreground="gray")
             self.msg.config(text="" if self.cands else
                             "No videos found: paste a link instead.")
 
@@ -1176,6 +1179,11 @@ class ReplaceVideoDialog:
             return self.link.get().strip()
         sel = self.tree.selection()
         return self.cands[int(sel[0])]["url"] if sel else ""
+
+    def _restricted(self):
+        sel = self.tree.selection()
+        return bool(sel and not self.link.get().strip()
+                    and self.cands[int(sel[0])].get("age_restricted"))
 
     def watch(self):
         url = self.url()
@@ -1191,6 +1199,10 @@ class ReplaceVideoDialog:
         if not video_url_ok(url):
             self.msg.config(text="Pick a video in the list, or paste a link that starts "
                                  "with https://")
+            return
+        if self._restricted():
+            from .sources.video import AGE_RESTRICTED
+            self.msg.config(text=AGE_RESTRICTED)
             return
         added = self.app.queue_repair(self.entry, ["video"], url)
         self.report(f"{self.entry.name}: the new video is queued on Song Downloads; press "
