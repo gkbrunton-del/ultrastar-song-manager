@@ -482,3 +482,38 @@ def test_cp1252_bytes_with_no_meaning_survive_a_header_change(tmp_path):
     p.write_bytes(raw)
     library.set_header_tag(str(p), "YEAR", "2001")
     assert p.read_bytes() == raw.replace(b"#BPM:300\n", b"#BPM:300\n#YEAR:2001\n")
+
+
+def test_video_sizes_are_measured_after_the_scan_and_kept(tmp_path, monkeypatch):
+    from ultrastar.sources import audio_extract
+    make_song(tmp_path, "Oasis - Wonderwall")                       # has a video (.avi)
+    make_song(tmp_path, "Blur - Song 2", files=("mp3",))
+    probed = []
+    monkeypatch.setattr(audio_extract, "probe_video",
+                        lambda p: probed.append(os.path.basename(p)) or (720, 200.0))
+    es = library.scan(str(tmp_path), tags=False)
+    assert probed == [] and [(e.res, e.res_pending) for e in es] == [(0, False), (0, True)]
+    seen = []
+    assert [e.name for e in library.fill_res(es, lambda i, n: seen.append((i, n)))] == \
+        ["Oasis - Wonderwall"]
+    assert probed == ["Oasis - Wonderwall.avi"] and seen == [(1, 1)]
+    assert (es[1].res, es[1].res_pending) == (720, False)
+    monkeypatch.setitem(library._disk, "loaded", False)              # next start: from disk
+    library._cache.clear()
+    again = library.scan(str(tmp_path), tags=False)
+    assert again[1].res == 720 and not again[1].res_pending and len(probed) == 1
+
+
+def test_a_scan_cache_from_before_video_sizes_measures_them(tmp_path, monkeypatch):
+    import json
+    make_song(tmp_path, "Oasis - Wonderwall")
+    library.scan(str(tmp_path), tags=False)
+    path = library._scan_cache_path()
+    data = json.load(open(path, encoding="utf-8"))
+    for v in data["songs"].values():                # as an older version wrote it
+        del v[2]["res"], v[2]["res_pending"]
+    json.dump(data, open(path, "w", encoding="utf-8"))
+    library._cache.clear()
+    monkeypatch.setitem(library._disk, "loaded", False)
+    e = library.scan(str(tmp_path), tags=False)[0]
+    assert e.res_pending and e.res == 0

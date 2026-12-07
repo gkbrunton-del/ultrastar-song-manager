@@ -228,6 +228,10 @@ class Table:
             self.rows.sort(key=lambda r: (sort_key(r.get(k)),
                                           sort_key(r.get("artist")), sort_key(r.get("title"))),
                            reverse=self.sort_desc)
+            # blanks last in both directions (no video, no score...)
+            blank = [r for r in self.rows if sort_key(r.get(k))[0] == 2]
+            if blank and self.sort_desc:
+                self.rows = [r for r in self.rows if sort_key(r.get(k))[0] != 2] + blank[::-1]
 
     # ------------------------------------------------------- scrolling ---
     def visible_rows(self):

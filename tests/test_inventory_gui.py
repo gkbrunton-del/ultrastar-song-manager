@@ -1201,3 +1201,28 @@ def test_better_videos_show_and_sort_lengths(tmp_path, root, monkeypatch):
     bd.sorter.sort("music", desc=True)
     assert [t.set(i, "song") for i in t.get_children()] == ["B - Two", "A - One"]
     bd.win.destroy()
+
+
+def test_resolution_column_fills_in_sorts_and_filters(tmp_path, root, monkeypatch):
+    from ultrastar.sources import audio_extract
+    sizes = {"A - Small": 360, "B - Big": 1080, "C - Mid": 720}
+    for n in sizes:
+        song(tmp_path, n)
+        (tmp_path / n / f"{n}.mp4").write_bytes(b"x")
+    song(tmp_path, "D - Novideo")
+    monkeypatch.setattr(audio_extract, "probe_video", lambda p: (
+        sizes[os.path.basename(os.path.dirname(p))], 200.0))
+    app, inv = _inventory(tmp_path, root)
+    root.update()
+    res = {r["title"]: r["res"] for r in inv.all_rows}
+    assert res == {"Small": "360p", "Big": "1080p", "Mid": "720p", "Novideo": ""}
+    inv.table.sort("res")                                   # high to low first
+    assert [r["title"] for r in inv.table.rows] == ["Big", "Mid", "Small", "Novideo"]
+    inv.table.sort("res")
+    assert [r["title"] for r in inv.table.rows][:3] == ["Small", "Mid", "Big"]
+    inv.query.set("res<720")
+    inv.refilter()
+    assert [r["title"] for r in inv.table.rows] == ["Small"]
+    inv.query.set("res=")
+    inv.refilter()
+    assert [r["title"] for r in inv.table.rows] == ["Novideo"]

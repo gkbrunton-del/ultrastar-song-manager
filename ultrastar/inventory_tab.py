@@ -33,6 +33,8 @@ FIELDS = {
     "health": (lambda r: r.get("health", ""),
                "problems the last Health Check found (health= none, health!= some; "
                "health=overlap one kind, by the word in [ ] in the Health Check's rows)"),
+    "res": (lambda r: str(r["res_h"] or ""),
+            "video picture height in pixels, e.g. res<720 (res= no video or not measured)"),
     "confidence": (lambda r: "" if r["conf"] is None else str(r["conf"]),
                    "0-100, how far to trust a generated chart (confidence<65 = check it)"),
     "added": (lambda r: r["added"], "date added, YYYY-MM-DD (added=2026-12 = that month)"),
@@ -54,6 +56,7 @@ COLUMNS = [Column("sel", "", 36, kind="select"),
            Column("genre", "Genre", 110, stretch=1),
            Column("cover", "Cover", 66, kind="check"),
            Column("video", "Video", 66, kind="check"),
+           Column("res", "Resolution", 92, sort="res_h", desc_first=True),
            Column("mp3", "Music", 66, kind="check"),
            Column("chart", "UltraStar", 84, kind="check"),
            Column("conf", "Confidence", 92, kind="score"),
@@ -121,6 +124,7 @@ def to_row(e, health_texts=None):
             "mp3": bool(e.mp3) and "mp3" not in bad, "chart": bool(e.chart),
             "conf": e.confidence, "added": added_text(e.added),
             "added_ts": e.added or None, "entry": e,
+            "res": f"{e.res}p" if e.res and e.video else "", "res_h": e.res or None,
             "health": (health_texts or {}).get(e.folder, "")}
 
 
@@ -311,8 +315,12 @@ class InventoryTab:
         def finish():
             self.scanning = False
             self.rescan_btn.state(["!disabled"])
+            self.fill_res(entries_seen[0])
+
+        entries_seen = [[]]
 
         def done(entries):
+            entries_seen[0] = entries
             self.table.empty_text = empty
             self.all_rows = [to_row(e, self.health_texts) for e in entries]
             self.refilter()
@@ -376,12 +384,39 @@ class InventoryTab:
             f"Checking the library: {i} of {n}")), done, failed,
             progress=lambda t: self.status.config(text=t))
 
+    def fill_res(self, entries):
+        """Measure the videos not measured yet (library.fill_res) in the
+        background, after the list is shown; the Resolution column fills in.
+        The rows are rebuilt from their own entries when it ends (a newer
+        scan's rows simply show what they have)."""
+        if not any(e.res_pending for e in entries) or getattr(self, "_res_busy", False):
+            return
+        self._res_busy = True
+
+        def done(_got):
+            self._res_busy = False
+            self.all_rows = [to_row(r["entry"], self.health_texts) for r in self.all_rows]
+            self.refilter()
+            self.status.config(text="")
+
+        def failed(err):
+            self._res_busy = False
+            self.status.config(text=f"Couldn't measure every video: {err}")
+        self.app.run_bg(
+            lambda report: library.fill_res(entries, lambda i, n: report(
+                f"Measuring the videos: {i} of {n}") if i % 10 == 0 or i == n else None),
+            done, failed, progress=lambda t: self.status.config(text=t))
+
     def refresh_folder(self, old, new=None):
         """Re-read one song folder (after a rename, cover, delete)."""
         new = new or old
 
         def read(report):          # opens the chart and the mp3's tags: off the Tk thread
-            return library.read_song(new) if os.path.isdir(new) else None
+            if not os.path.isdir(new):
+                return None
+            e = library.read_song(new)
+            library.fill_res([e])
+            return e
 
         def done(entry):
             self.all_rows = [r for r in self.all_rows if r["id"] not in (old, new)]

@@ -41,6 +41,9 @@ class SongEntry:
                                 # (scan(tags=False); fill_tags reads them)
     added: float = 0.0          # when the song came into the library (date_added),
                                 # seconds since 1970; 0 = unknown
+    res: int = 0                # the video's picture height (pixels), 0 = none / unknown
+    res_pending: bool = False   # res not measured yet (fill_res does it; reading a
+                                # song never starts ffprobe)
 
     @property
     def name(self):
@@ -174,6 +177,7 @@ def _read_song(folder, files, issues=None, tags=True):
     e.cover = _pick(folder, files, hdr.get("COVER"), IMAGE_EXT, name, skip=("[bg]",))
     e.year, e.genre = hdr.get("YEAR", ""), hdr.get("GENRE", "")
     e.duet = bool(hdr.get("P1") or hdr.get("DUETSINGERP1"))
+    e.res_pending = bool(e.video)
     if chart:
         e.confidence, e.confidence_note = read_confidence(chart)
     if (not e.year or not e.genre) and e.mp3:
@@ -314,6 +318,40 @@ def fill_tags(entries, progress=None):
     return todo
 
 
+RES_THREADS = 4         # ffprobe processes at once
+
+
+def _add_res(e):
+    from .sources.audio_extract import probe_video
+    try:
+        h, _ = probe_video(e.video)
+    except Exception:                     # unreadable: shown blank, not asked again
+        h = 0
+    e.res, e.res_pending = int(h or 0), False
+
+
+def fill_res(entries, progress=None):
+    """Measure the videos of the entries whose res is pending (a few at once,
+    sources.audio_extract.probe_video), in place, and keep the heights in the
+    scan cache (so a rescan doesn't measure an unchanged video again).
+    -> the entries measured."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    todo = [e for e in entries if e.res_pending]
+
+    def one(e):
+        _add_res(e)
+        hit = _cache.get(os.path.normcase(os.path.abspath(e.folder)))
+        if hit is not None and hit[1].video == e.video:
+            hit[1].res, hit[1].res_pending = e.res, False
+    with ThreadPoolExecutor(RES_THREADS) as ex:
+        for i, _ in enumerate(as_completed([ex.submit(one, e) for e in todo]), 1):
+            if progress:
+                progress(i, len(todo))
+    if todo:
+        save_scan_cache()
+    return todo
+
+
 # ------------------------------------------------- scan cache on disk ---
 # What scan() read, kept between runs, so the app's next start only lists each
 # folder instead of opening every chart and mp3 again.
@@ -341,6 +379,8 @@ def load_scan_cache():
         for key, (folder, sig, entry, meta) in data["songs"].items():
             if key in _cache or not isinstance(entry, dict) or set(entry) - fields:
                 continue
+            if "res_pending" not in entry:      # cached before video sizes were kept
+                entry["res_pending"] = bool(entry.get("video"))
             _cache[key] = ((folder, tuple(tuple(x) for x in sig)), SongEntry(**entry), meta)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
