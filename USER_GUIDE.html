@@ -81,7 +81,10 @@ stick. The count in the list keeps moving; later starts are quick.</p>
   <tr><th>UltraStar Inventory</th><td>Every song in your library, with ticks and crosses for what each
     one has (karaoke file, music, video, cover). Select songs, then use the buttons below the list:
     preview, rename, find covers, repair, delete and more. The <b class="ui">Filter</b> box and its
-    <b class="ui">?</b> button help you find songs.</td></tr>
+    <b class="ui">?</b> button help you find songs. <b class="ui">Resolution</b> shows each video's
+    picture height (it fills in a moment after the list appears; click the heading to sort, or type
+    <code>res&lt;720</code> in the filter). Rest the mouse on a song's <b class="ui">Cover</b> tick to
+    see the cover.</td></tr>
   <tr><th>UltraStar Generator</th><td>Turns an MP3 into a karaoke file, and runs a queue of songs one
     after another.</td></tr>
   <tr><th>Music Search</th><td>Popular-song lists (Billboard, UK number ones, Last.fm, ListenBrainz,
@@ -133,7 +136,8 @@ file straight away. Each song takes a few minutes (longer without an NVIDIA card
       shows it.</li>
   <li><b class="ui">UltraStar File Editor</b> (on the Generator tab, once the song is loaded there)
       shows the notes on a piano roll while the song plays. Drag notes to move or stretch them,
-      then save. The app learns from your corrections.</li>
+      then save. The app learns from your corrections. A note with a red border overlaps the next
+      note: shorten it (or move the next one) and the border goes.</li>
   <li><b class="ui">Health Check</b> (Inventory) looks for missing or broken files and problems in the
       karaoke files, and fixes what it safely can (see below).</li>
   <li><b class="ui">Repair...</b> downloads a song's music or video again; <b class="ui">Backups...</b>
@@ -142,7 +146,8 @@ file straight away. Each song takes a few minutes (longer without an NVIDIA card
 <h3>Health Check</h3>
 <p>Each row is one problem. The word in [ ] names the kind: type <code>health=overlap</code> (or
 <code>health=nochart</code>, ...) in the Inventory filter to list just the songs with that problem. The
-<b class="ui">Fix</b> column says what can be done:</p>
+<b class="ui">Fix</b> column says what can be done. Click a column heading to sort by it (again to
+reverse it):</p>
 <table>
   <tr><th>Auto</th><td>Fixed by <b class="ui">Fix</b>, right away: overlapping notes (the earlier one is
     shortened), notes with no length, a missing E line, a #GAP with text in it, a file name in the
@@ -177,7 +182,16 @@ worked on are left out.</p>
       least as well as the one you have, is about as long as the song's music and has a sharper
       picture (up to 1080p). Tick the ones you want and press <b class="ui">Replace Selected</b>; then
       press <b class="ui">Start</b> on the Song Downloads tab. <b class="ui">Stop</b> ends a long search;
-      songs without a video are left to <b class="ui">Repair...</b>.</li>
+      songs without a video are left to <b class="ui">Repair...</b>. <b class="ui">New match</b> and
+      <b class="ui">Current match</b> say how well each video fits the song (High, Medium or Low, with
+      the score; rest the mouse on them for what counts). <i>Not recorded</i> means the app doesn't
+      know which YouTube video your current one came from; videos downloaded from now on are
+      remembered. Click a heading to sort.</li>
+  <li><b class="ui">Watch</b> (in Replace Video and Better Video(s)) shows the song as it would look
+      with that video: its picture with your song's own music and words on top, so you can tell
+      whether it fits. Only the picture is fetched, so it starts in a few seconds. If the picture runs
+      ahead of or behind the music, press <b class="ui">[</b> or <b class="ui">]</b> to move it
+      0.1 s (with Shift, 1 s); the app sets this itself when it downloads the video.</li>
 </ul>
 <p>Only the video changes: the music and the karaoke file stay as they are, and the app lines the new
 video up with the music by itself. The old video goes to the Recycle Bin.</p>
