@@ -888,10 +888,12 @@ def test_one_failed_song_does_not_stop_year_genre_or_covers(tmp_path, root, monk
             raise OSError("offline")
         return {"year": "1999", "genre": "Pop", "source": "x"}
     monkeypatch.setattr(songinfo, "lookup", lookup)
-    inv.fill_missing_info()
+    yd = inv.fill_missing_info()                # looks up, lists, writes on Save Ticked
+    assert "1 failed" in yd.status.cget("text") and "B - Two: offline" in errors[-1]
+    yd.save_btn.invoke()
     for n, t in (("A - One", "One"), ("C - Three", "Three")):
         assert "#YEAR:1999" in (tmp_path / n / f"{n}.txt").read_text()
-    assert "1 failed" in inv.status.cget("text") and "B - Two: offline" in errors[-1]
+    yd.win.destroy()
 
     def auto_cover(artist, title, dst):
         if title == "One":
@@ -1345,3 +1347,61 @@ def test_better_videos_found_after_a_replace_get_rows_of_their_own(tmp_path, roo
     assert sorted(r.entry.name for r in bd.results.values()) == ["B - Two", "C - Three"]
     assert len(bd.tree.get_children()) == 2
     bd.win.destroy()
+
+
+
+def test_year_genre_rechecks_every_song_and_writes_only_the_ticked(tmp_path, root,
+                                                                   monkeypatch):
+    """Year/Genre with several songs looks every one up, also those that have
+    both; only differences are listed (ticked); unticked rows and songs where
+    nothing was found are left alone."""
+    from ultrastar.sources import songinfo
+    charts = {"A - Set": ["#YEAR:1990", "#GENRE:Rock"], "B - Same": ["#YEAR:2001", "#GENRE:Pop"],
+              "C - Mine": ["#YEAR:1970", "#GENRE:Soul"], "D - Unknown": []}
+    for n, extra in charts.items():
+        d = song(tmp_path, n, chart=False)
+        a, t = n.split(" - ")
+        lines = [f"#TITLE:{t}", f"#ARTIST:{a}"] + extra + ["#BPM:300", ": 0 1 1 x", "E"]
+        (d / f"{n}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    found = {"Set": ("1994", "Rock"), "Same": ("2001", "Pop"), "Mine": ("1971", "Funk"),
+             "Unknown": ("", "")}
+    asked = []
+    monkeypatch.setattr(songinfo, "lookup", lambda a, t, log=None: asked.append(t) or {
+        "year": found[t][0], "genre": found[t][1], "source": "x"})
+    app, inv = _inventory(tmp_path, root)
+    inv.table.checked = {r["id"] for r in inv.all_rows}
+    yd = inv.fill_missing_info()
+    assert sorted(asked) == ["Mine", "Same", "Set", "Unknown"]          # every song
+    rows = {yd.tree.set(i, "song"): (yd.tree.set(i, "year"), yd.tree.set(i, "genre"))
+            for i in yd.tree.get_children()}
+    assert rows == {"A - Set": ("1990 → 1994", "Rock"),
+                    "C - Mine": ("1970 → 1971", "Soul → Funk")}
+    assert len(yd.tree.selection()) == 2 and yd.save_btn.cget("text") == "Save Ticked (2)"
+    assert "1 not found" in yd.status.cget("text")
+    mine = next(i for i in yd.tree.get_children() if yd.tree.set(i, "song") == "C - Mine")
+    yd.tree.selection_remove(mine)                # set by hand on purpose: keep it
+    yd.save_btn.invoke()
+    text = {n: (tmp_path / n / f"{n}.txt").read_text(encoding="utf-8") for n in charts}
+    assert "#YEAR:1994" in text["A - Set"] and "#GENRE:Rock" in text["A - Set"]
+    assert "#YEAR:1970" in text["C - Mine"] and "#GENRE:Soul" in text["C - Mine"]
+    assert "#YEAR" not in text["D - Unknown"]
+    assert yd.tree.get_children() == (mine,)
+    assert yd.status.cget("text") == "Saved year/genre for 1 song(s)"
+    yd.win.destroy()
+
+
+def test_year_genre_lookups_run_in_the_background_and_stop(tmp_path, root, monkeypatch):
+    from ultrastar.sources import songinfo
+    for n in ("A - One", "B - Two"):
+        song(tmp_path, n)
+    app, inv = _inventory(tmp_path, root)
+    jobs = []
+    app.run_bg = lambda fn, done, failed=None, progress=None: jobs.append((fn, done, progress))
+    monkeypatch.setattr(songinfo, "lookup", lambda *a, **k: pytest.fail("stopped first"))
+    inv.table.checked = {r["id"] for r in inv.all_rows}
+    yd = inv.fill_missing_info()
+    fn, done, progress = jobs.pop()
+    yd.stop_btn.invoke()
+    done(fn(progress))
+    assert yd.status.cget("text") == "Stopped after 0 of 2: 0 with changes"
+    yd.win.destroy()

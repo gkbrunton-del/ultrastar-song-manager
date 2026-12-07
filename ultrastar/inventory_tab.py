@@ -747,49 +747,16 @@ class InventoryTab:
                         done, failed)
 
     def fill_missing_info(self):
-        from tkinter import messagebox
-
-        from .sources import songinfo
-        todo = [e for e in self._free(self.checked(), "Year/Genre")
-                if (not e.year or not e.genre) and (e.chart or e.mp3)]
+        """Year/Genre for several songs: look every one up online again (also
+        the ones that have both), then show what would change in a review list
+        (YearGenreDialog) before anything is written."""
+        todo = [e for e in self._free(self.checked(), "Year/Genre") if e.chart or e.mp3]
         if not todo:
-            self.status.config(text="Every ticked song already has a year and genre.")
-            return
-        if not messagebox.askyesno(
-                "Fill Year/Genre", f"Look up the year and genre online for {len(todo)} "
-                "ticked song(s) and write the missing values into their UltraStar files (or MP3 tags "
-                "when there is no UltraStar file)?\n\nValues already there are kept.",
-                parent=self.root):
-            return
-        self.info_btn.state(["disabled"])
-
-        def work(report):
-            filled, failed = 0, []
-            for i, e in enumerate(todo, 1):
-                report(f"Year/genre: {i}/{len(todo)} {e.name}")
-                try:          # one song's failure doesn't stop the rest
-                    info = songinfo.lookup(e.artist, e.title)
-                    got = library.set_year_genre(e, "" if e.year else info["year"],
-                                                 "" if e.genre else info["genre"])
-                except Exception as err:       # noqa: BLE001 - listed at the end
-                    failed.append(f"{e.name}: {err}")
-                    continue
-                filled += bool(got)
-            return filled, failed
-
-        def done(got):
-            filled, failed = got
-            self.info_btn.state(["!disabled"])
-            self.status.config(text=f"Filled year/genre for {filled} of {len(todo)} songs"
-                               + (f"; {len(failed)} failed" if failed else ""))
-            self.rescan(quiet=True)
-            show_failures("Fill Year/Genre", failed, self.root)
-
-        def failed(err):
-            self.info_btn.state(["!disabled"])
-            self.status.config(text=f"Year/genre lookup failed: {err}")
-            self.rescan(quiet=True)
-        self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
+            self.status.config(text="None of the ticked songs has an UltraStar file or "
+                                    "music to store a year and genre in.")
+            return None
+        self._year_dialog = YearGenreDialog(self, todo)
+        return self._year_dialog
 
     def accuracy_report(self):
         """Admin: compare every hand-edited chart with the copy the generator
@@ -1050,6 +1017,216 @@ class InventoryTab:
             self.status.config(text=f"Cover search failed: {err}")
             self.rescan(quiet=True)
         self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
+
+
+def year_genre_changes(e, info):
+    """What a lookup would change for a song: {"YEAR": new, "GENRE": new}
+    (only values found online that differ from what the song has)."""
+    out = {}
+    for key, have in (("year", e.year), ("genre", e.genre)):
+        new = (info.get(key) or "").strip()
+        if new and new != (have or "").strip():
+            out[key.upper()] = new
+    return out
+
+
+class YearGenreDialog:
+    """Inventory > Year/Genre with several songs: each one is looked up online
+    (in the background; Stop ends it), and every song where the year or the
+    genre found differs from what it has gets a row, ticked.  Untick the ones
+    you set by hand on purpose, then Save Ticked writes the rest
+    (library.set_year_genre: backed up, written in one step).  Songs where
+    nothing was found are left alone."""
+
+    def __init__(self, tab, entries):
+        import threading
+        import tkinter as tk
+        from tkinter import ttk
+
+        from . import theme
+        self.tab, self.app, self.entries = tab, tab.app, entries
+        self.rows, self._next = {}, 0
+        self.failed, self.nothing, self.done_n = [], 0, 0
+        self.stop_event, self.running, self.saving = threading.Event(), True, False
+        self.win = win = tk.Toplevel(tab.root)
+        win.title("Year/Genre")
+        win.transient(tab.root)
+        win.geometry("860x460")
+        theme.dark_title_bar(win, theme.mode() == "dark")
+        f = ttk.Frame(win, padding=14)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, wraplength=800, justify="left", text=(
+            "Each song is looked up online again. Songs where the year or genre found is "
+            "different are listed, ticked: untick any you set yourself on purpose, then press "
+            "Save Ticked. Nothing is written before that.")).pack(fill="x")
+        box = ttk.Frame(f)
+        box.pack(fill="both", expand=True, pady=10)
+        cols = (("song", "Song", 300), ("year", "Year (now \u2192 found)", 170),
+                ("genre", "Genre (now \u2192 found)", 260))
+        self.tree = ttk.Treeview(box, columns=[c[0] for c in cols], show="headings",
+                                 selectmode="extended")
+        for key, title, w in cols:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=w, stretch=True)
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        from .widgets import TreeSorter, list_keys
+        list_keys(self.tree, on_change=self._buttons)
+        self.tree.bind("<<TreeviewSelect>>", lambda ev: self._buttons())
+        self.sorter = TreeSorter(self.tree)
+        bottom = ttk.Frame(f)
+        bottom.pack(fill="x")
+        self.status = ttk.Label(bottom, text="", style="Status.TLabel")
+        self.status.pack(side="left")
+        ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
+        self.save_btn = ttk.Button(bottom, text="Save Ticked", style="Accent.TButton",
+                                   command=self.save)
+        self.save_btn.pack(side="right", padx=(0, 8))
+        self.stop_btn = ttk.Button(bottom, text="Stop", command=self.stop)
+        self.stop_btn.pack(side="right", padx=(0, 8))
+        win.bind("<Escape>", lambda ev: self.close())
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        self._buttons()
+        self.start()
+
+    def _alive(self):
+        try:
+            return bool(self.win.winfo_exists())
+        except Exception:
+            return False
+
+    def start(self):
+        from .sources import songinfo
+
+        def work(report):
+            for e in self.entries:
+                if self.stop_event.is_set():
+                    break
+                try:            # one song's failure doesn't stop the rest
+                    report((e, songinfo.lookup(e.artist, e.title), None))
+                except Exception as err:      # noqa: BLE001 - listed at the end
+                    report((e, None, err))
+            return None
+        self.status.config(text=f"Looking up: 0 of {len(self.entries)}")
+        self.app.run_bg(work, self._finished, self._failed, progress=self._got)
+
+    @staticmethod
+    def _pair(now, new):
+        if not new:
+            return now or ""
+        return f"{now or '-'} \u2192 {new}"
+
+    def _got(self, item):
+        if not self._alive():
+            return
+        e, info, err = item
+        self.done_n += 1
+        if err is not None:
+            self.failed.append(f"{e.name}: {err}")
+        else:
+            change = year_genre_changes(e, info)
+            if not (info.get("year") or info.get("genre")):
+                self.nothing += 1
+            if change:
+                iid = str(self._next)
+                self._next += 1
+                self.rows[iid] = (e, change)
+                self.tree.insert("", "end", iid=iid, values=(
+                    e.name, self._pair(e.year, change.get("YEAR")),
+                    self._pair(e.genre, change.get("GENRE"))))
+                self.tree.selection_add(iid)        # ticked unless unticked
+                self.sorter.apply()
+        self.status.config(text=f"Looking up: {self.done_n} of {len(self.entries)}, "
+                           f"{len(self.rows)} with changes")
+        self._buttons()
+
+    def _summary(self):
+        stopped = self.stop_event.is_set() and self.done_n < len(self.entries)
+        return ((f"Stopped after {self.done_n} of {len(self.entries)}" if stopped
+                 else f"Looked up {self.done_n} song(s)")
+                + f": {len(self.rows)} with changes"
+                + (f", {self.nothing} not found" if self.nothing else "")
+                + (f", {len(self.failed)} failed" if self.failed else ""))
+
+    def _finished(self, _result):
+        self.running = False
+        if not self._alive():
+            return
+        self.status.config(text=self._summary())
+        self._buttons()
+        show_failures("Year/Genre", self.failed, self.win)
+
+    def _failed(self, err):
+        self.running = False
+        if self._alive():
+            self.status.config(text=f"Lookup failed: {err}")
+            self._buttons()
+
+    def chosen(self):
+        return [i for i in self.tree.selection() if i in self.rows]
+
+    def _buttons(self):
+        n = len(self.chosen())
+        self.save_btn.configure(text=f"Save Ticked ({n})" if n else "Save Ticked")
+        self.save_btn.state(["!disabled"] if n and not self.saving else ["disabled"])
+        self.stop_btn.state(["!disabled"] if self.running and not self.stop_event.is_set()
+                            else ["disabled"])
+
+    def stop(self):
+        self.stop_event.set()
+        if self._alive():
+            self.status.config(text="Stopping after this song...")
+            self._buttons()
+
+    def close(self):
+        self.stop_event.set()
+        self.win.destroy()
+
+    def save(self):
+        ids = self.chosen()
+        if not ids or self.saving:
+            return
+        busy = self.tab.busy_folders()
+        todo = [(i, *self.rows[i]) for i in ids if not self.tab.busy(self.rows[i][0], busy)]
+        self.saving = True
+        self._buttons()
+
+        def work(report):
+            saved, failed = [], []
+            for n, (iid, e, change) in enumerate(todo, 1):
+                report(f"Saving {n} of {len(todo)}: {e.name}")
+                try:
+                    library.set_year_genre(e, change.get("YEAR", ""), change.get("GENRE", ""))
+                    saved.append(iid)
+                except Exception as err:       # noqa: BLE001 - listed at the end
+                    failed.append(f"{e.name}: {err}")
+            return saved, failed
+
+        def done(got):
+            saved, failed = got
+            self.saving = False
+            self.tab.rescan(quiet=True)
+            if not self._alive():
+                return
+            for iid in saved:
+                self.tree.delete(iid)
+                self.rows.pop(iid, None)
+            left = len(ids) - len(todo)
+            self.status.config(text=f"Saved year/genre for {len(saved)} song(s)"
+                               + (f"; {len(failed)} failed" if failed else "")
+                               + (f"; {left} busy song(s) left out" if left else ""))
+            self._buttons()
+            show_failures("Year/Genre", failed, self.win)
+
+        def broke(err):
+            self.saving = False
+            if self._alive():
+                self.status.config(text=f"Saving failed: {err}")
+                self._buttons()
+        self.app.run_bg(work, done, broke,
+                        progress=lambda t: self._alive() and self.status.config(text=t))
 
 
 def show_failures(title, failed, parent):
