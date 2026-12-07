@@ -825,12 +825,23 @@ class ChartEditor:
         """Faint outline so notes that touch still read as separate notes."""
         return shade(self.fill(kind, singer=singer), 0.45)
 
+    def outline(self, n, on):
+        """(colour, width) of a note's border: the selection, else a warning
+        border for notes that overlap the next one or have no length (the
+        Health Check's rule, health.note_flags), else the faint one."""
+        if on:
+            return self.SEL, 2
+        if n["id"] in self.flagged:
+            return self.WARN, 2
+        return self.border(n["kind"], n.get("singer", 0)), 1
+
     def paint_selection(self):
         for x0, y0, x1, y1, nid in self._rects:
             on, n = nid in self.sel, self.doc.by_id(nid)
             s = n.get("singer", 0)
-            self.cv.itemconfigure(f"n{nid}", outline=self.SEL if on else self.border(n["kind"], s),
-                                  width=2 if on else 1, fill=self.fill(n["kind"], on, s))
+            colour, width = self.outline(n, on)
+            self.cv.itemconfigure(f"n{nid}", outline=colour, width=width,
+                                  fill=self.fill(n["kind"], on, s))
 
     # ---- mouse --------------------------------------------------------
     def roll_bottom(self):
@@ -1500,13 +1511,15 @@ class ChartEditor:
                                                       self.pmin, self.pmax, self.TOP):
                 cv.create_rectangle(x0, y0, x1, y1, outline=self.REF, width=2)
         self._rects = []
+        from .health import note_flags
+        self.flagged = note_flags(self.doc.notes)     # recomputed after every edit
         for x0, y0, x1, y1, n in preview_geometry(self.song, self.pps, self.row_h,
                                                   self.pmin, self.pmax, self.TOP):
             on = n["id"] in self.sel
             s = n.get("singer", 0)
+            colour, width = self.outline(n, on)
             cv.create_rectangle(x0, y0, x1, y1, fill=self.fill(n["kind"], on, s),
-                                outline=self.SEL if on else self.border(n["kind"], s),
-                                width=2 if on else 1, tags=("note", f"n{n['id']}"))
+                                outline=colour, width=width, tags=("note", f"n{n['id']}"))
             if n["kind"] in "RG":                  # rap: hatched so it reads apart
                 cv.create_line(x0, y1, x1, y0, fill=self.BG, tags=("note-mark",))
             self._rects.append((x0, y0, x1, y1, n["id"]))
@@ -1521,6 +1534,7 @@ class ChartEditor:
         self.CUR, self.CUT, self.TICK, self.MUTED = p["cursor"], p["cut"], p["tick"], p["muted"]
         self.LINE, self.SEL = p["line"], p["fg"]
         self.GUIDE = "#ff4fd8"                    # smart guides: stands out on any note
+        self.WARN = p["err"]                      # overlapping / zero-length notes
 
     def layout_text(self):
         """Choose how lyrics are shown at this zoom: syllables when there is

@@ -166,6 +166,31 @@ def video_length(path):
 
 
 # ------------------------------------------------------------ chart text ---
+def overlap_pairs(part):
+    """part: one singer's notes in order, each (start beat, length, ...).
+    -> [(note, next note)] where the next starts before the note ends: the
+    overlap rule the Health Check reports and fixes and the Chart Editor
+    outlines (note_flags)."""
+    return [(x, y) for x, y in zip(part, part[1:]) if y[0] < x[0] + x[1]]
+
+
+def note_flags(notes):
+    """notes: dicts with "beat", "length", "id" and "singer" (ChartDoc.notes).
+    -> {id: "overlap" | "zerolen"} for the notes the Health Check would
+    report: both notes of an overlapping pair, notes with no length."""
+    out = {}
+    parts = {}
+    for n in notes:
+        parts.setdefault(n.get("singer", 0), []).append((n["beat"], n["length"], n["id"]))
+    for part in parts.values():
+        for x, y in overlap_pairs(part):
+            out[x[2]] = out[y[2]] = "overlap"
+        for b, l, nid in part:
+            if l <= 0:
+                out[nid] = "zerolen"
+    return out
+
+
 class _Chart:
     """A chart's lines (ends kept, so "".join(lines) is the text again) and
     what the check needs from them; note = (start, length, pitch, line index)."""
@@ -219,7 +244,7 @@ class _Chart:
 
     def overlaps(self):
         """-> (pairs that can be fixed by shortening, pairs starting on the same beat)."""
-        over = [(x, y) for x, y in self.pairs() if y[0] < x[0] + x[1]]
+        over = [p for sec in self.sections for p in overlap_pairs(sec)]
         return [(x, y) for x, y in over if y[0] > x[0]], [(x, y) for x, y in over
                                                           if y[0] == x[0]]
 

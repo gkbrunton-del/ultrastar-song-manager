@@ -418,3 +418,40 @@ def test_lyrics_panel_keeps_its_scroll_position_after_an_edit(tmp_path, root):
         if e.alive:
             e.win.destroy()
             root.update()
+
+
+def test_overlapping_notes_get_a_warning_border(tmp_path, root):
+    """The Health Check's overlap rule (health.note_flags): both notes of an
+    overlapping pair are outlined until fixed."""
+    p = tmp_path / "o.txt"
+    p.write_text("\n".join(["#TITLE:T", "#ARTIST:A", "#BPM:300", "#GAP:0",
+                            ": 0 12 10 a", ": 8 4 12 b", ": 20 0 12 c", ": 30 4 12 d",
+                            "E"]) + "\n", encoding="utf-8")
+    ed = preview.ChartEditor(root, str(p))
+    root.update()
+    ids = [n["id"] for n in ed.doc.notes]
+
+    def outline(i):
+        return ed.cv.itemcget(f"n{ids[i]}", "outline"), float(ed.cv.itemcget(f"n{ids[i]}",
+                                                                              "width"))
+    # ChartDoc reads a note with no length as 1 beat (and saves it so): not flagged here
+    assert ed.doc.notes[2]["length"] == 1
+    assert ed.flagged == {ids[0]: "overlap", ids[1]: "overlap"}
+    assert outline(0) == (ed.WARN, 2.0) == outline(1)
+    assert outline(3) == (ed.border(":"), 1.0)
+    ed.select([ids[0]])                                   # the selection border wins
+    assert outline(0)[0] == ed.SEL
+    ed.select([])
+    ed.doc.update(ids[0], length=8)                       # fixed: the border goes
+    ed.after_edit()
+    assert ids[0] not in ed.flagged and outline(0) == (ed.border(":"), 1.0)
+    ed.win.destroy()
+    root.update()
+
+
+def test_note_flags_follow_each_duet_part():
+    from ultrastar.health import note_flags
+    notes = [dict(id=1, beat=0, length=10, singer=1), dict(id=2, beat=4, length=4, singer=2),
+             dict(id=3, beat=12, length=4, singer=1), dict(id=4, beat=6, length=4, singer=2),
+             dict(id=5, beat=20, length=0, singer=1)]
+    assert note_flags(notes) == {2: "overlap", 4: "overlap", 5: "zerolen"}
