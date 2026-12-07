@@ -1984,6 +1984,7 @@ class BetterVideoDialog:
         from . import theme
         self.tab, self.app, self.entries = tab, tab.app, entries
         self.results, self.found, self.done_n = {}, 0, 0
+        self._next_iid = 0                   # row names are never reused (rows get removed)
         self.stop_event = threading.Event()
         self.running = True
         self.no_video = no_video
@@ -2082,7 +2083,8 @@ class BetterVideoDialog:
         self.done_n += 1
         if r.better:
             c = r.better
-            iid = str(len(self.results))
+            iid = str(self._next_iid)
+            self._next_iid += 1
             self.results[iid] = r
             self.found += 1
             from .widgets import mmss

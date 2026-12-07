@@ -1312,3 +1312,36 @@ def test_watch_shows_a_candidate_with_the_song_when_it_has_a_chart(monkeypatch):
     inventory_tab.watch(None, full, "u", lambda t: None)
     inventory_tab.watch(None, bare, "u", lambda t: None)
     assert calls == [("chart", "/lib/A - B/A - B.txt"), ("plain", "C - D")]
+
+
+def test_better_videos_found_after_a_replace_get_rows_of_their_own(tmp_path, root,
+                                                                     monkeypatch):
+    """Rows were named by how many results there were: after Replace Selected
+    took a row out, the next find reused a name still in the list
+    (TclError: Item 1 already exists, over and over while a search ran)."""
+    from tkinter import messagebox
+
+    from ultrastar import videocheck
+    names = ("A - One", "B - Two", "C - Three")
+    for n in names:
+        song(tmp_path, n)
+        (tmp_path / n / f"{n}.mp4").write_bytes(b"x")
+    app, inv = _inventory(tmp_path, root, queue_repair=lambda e, need, url="": 1)
+    jobs = []
+    app.run_bg = lambda fn, done, failed=None, progress=None: jobs.append((done, progress))
+    entries = {r["entry"].name: r["entry"] for r in inv.all_rows}
+    bd = inv.better_videos([entries[n] for n in names])
+    done, got = jobs.pop()
+
+    def found(name):
+        return videocheck.Result(entries[name], height=360, better={
+            "url": "u" + name, "title": name, "channel": "c", "score": 90, "height": 720})
+    got(found("A - One"))
+    got(found("B - Two"))
+    bd.tree.selection_set(next(i for i, r in bd.results.items() if r.entry.name == "A - One"))
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    bd.replace()                                   # A's row goes
+    got(found("C - Three"))                        # used to reuse B's row name
+    assert sorted(r.entry.name for r in bd.results.values()) == ["B - Two", "C - Three"]
+    assert len(bd.tree.get_children()) == 2
+    bd.win.destroy()
