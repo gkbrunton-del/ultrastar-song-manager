@@ -5,6 +5,8 @@ Fixes for 1.2.0:
   Preview Song, Watch or UltraStar File Editor, and closing one player window no longer takes the
   music away from another that is still open.
 - Better Video(s): no more "Item ... already exists" errors after **Replace Selected** while a search runs.
+- A new mp3 of the same size as the song's old one, or a karaoke file changed within the same second,
+  could be taken for "unchanged": the old mp3 was kept, or no backup made. Files are now compared byte for byte.
 
 See 1.2.0 below for everything new in this version line.
 
