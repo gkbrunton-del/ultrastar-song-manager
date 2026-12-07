@@ -1262,3 +1262,38 @@ def test_better_videos_match_levels_tooltips_and_sorting(tmp_path, root, monkeyp
     assert tip.startswith("High (123): title matches") and "High = 70 or more" in tip
     assert videocheck.match_text(44) == "Low (44)" and videocheck.match_text(None) ==         "Not recorded"
     bd.win.destroy()
+
+
+def test_hovering_the_cover_cell_shows_the_cover(tmp_path, root):
+    pytest.importorskip("PIL")
+    import time
+
+    from PIL import Image
+    d = song(tmp_path, "A - One")
+    Image.new("RGB", (600, 400), "red").save(d / "A - One.jpg")
+    song(tmp_path, "B - Two")
+    library.set_issue(str(tmp_path / "B - Two"), "damaged on disk: cover")
+    song(tmp_path, "C - Three", cover=False)
+    app, inv = _inventory(tmp_path, root)
+    rows = {r["title"]: r for r in inv.all_rows}
+    assert inventory_tab.cover_image(rows["One"], "title") is None
+    assert inventory_tab.cover_image(rows["Three"], "cover") is None
+    assert inventory_tab.cover_image(rows["Two"], "cover") == ("", "damaged cover")
+    got = inventory_tab.cover_image(rows["One"], "cover")
+    assert got == (str(d / "A - One.jpg"), "")
+    hover = inv.table.image_hover
+    hover.key = got
+    hover._load(got, 10, 10)                      # read on a thread, shown on Tk's
+    for _ in range(100):
+        root.update()
+        if hover.tip is not None:
+            break
+        time.sleep(0.02)
+    assert hover.tip is not None and (hover.photo.width(), hover.photo.height()) == (200, 133)
+    inv.table.scroll(3)                           # scrolling hides it
+    assert hover.tip is None
+    hover.key = ("", "damaged cover")
+    hover._load(hover.key, 10, 10)
+    label = hover.tip.winfo_children()[0]
+    assert label.cget("text") == "damaged cover"
+    hover.hide()

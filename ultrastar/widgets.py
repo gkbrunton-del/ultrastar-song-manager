@@ -211,3 +211,109 @@ class TreeSorter:
         for c, title in self.titles.items():
             arrow = ("  ▼" if self.desc else "  ▲") if c == self.col else ""
             t.heading(c, text=title + arrow)
+
+
+_THUMBS = {}            # (path, size, mtime) -> PIL image, newest last (a small LRU)
+THUMB_KEEP = 64
+
+
+def thumbnail(path, size=200):
+    """A cover scaled to fit size x size (Pillow), cached; None if it can't be read."""
+    import os
+    try:
+        key = (path, size, os.path.getmtime(path))
+    except OSError:
+        return None
+    img = _THUMBS.pop(key, None)
+    if img is None:
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                im.load()
+                img = im.convert("RGB")
+            img.thumbnail((size, size))
+        except Exception:
+            return None
+    _THUMBS[key] = img
+    while len(_THUMBS) > THUMB_KEEP:
+        _THUMBS.pop(next(iter(_THUMBS)))
+    return img
+
+
+class ImageHover:
+    """A picture shown near the mouse after hovering DELAY ms: what(event) ->
+    (image path, text) - the picture scaled to SIZE px, or just the text
+    when there is no path - or None for nothing here.  The picture is read
+    on a thread (never the Tk thread: covers on a USB drive), hidden on
+    leave, click, scroll or moving to another spot."""
+    DELAY, SIZE = 400, 200
+
+    def __init__(self, widget, what):
+        import threading
+        self.w, self.what, self.lock = widget, what, threading.Lock()
+        self.tip = self.after = self.key = None
+        self.photo = None
+        widget.bind("<Motion>", self._moved, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
+        widget.bind("<MouseWheel>", self.hide, add="+")
+
+    def _moved(self, e):
+        got = self.what(e)
+        if got == self.key and (self.tip is not None or self.after):
+            return
+        self.hide()
+        self.key = got
+        if got:
+            self.after = self.w.after(self.DELAY, lambda: self._load(got, e.x_root, e.y_root))
+
+    def _load(self, got, x, y):
+        import threading
+        self.after = None
+        path, text = got
+        if not path:
+            return self.show(None, text, x, y)
+        box = {}
+        threading.Thread(target=lambda: box.setdefault("img", thumbnail(path, self.SIZE)),
+                         daemon=True).start()
+
+        def wait(n=0):
+            if self.key != got:
+                return                      # moved on meanwhile
+            if "img" in box:
+                return self.show(box["img"], "" if box["img"] else
+                                 (text or "can't show this picture"), x, y)
+            if n < 100:
+                self.after = self.w.after(30, lambda: wait(n + 1))
+        wait()
+
+    def show(self, img, text, x, y):
+        import tkinter as tk
+
+        from . import theme
+        self.after = None
+        p = theme.palette()
+        self.tip = tk.Toplevel(self.w)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_geometry(f"+{x + 16}+{y + 16}")
+        kw = dict(bg=p.get("field", "#2b2b2b"), fg=p.get("fg", "#ffffff"),
+                  relief="solid", borderwidth=1)
+        if img is not None:
+            from PIL import ImageTk
+            self.photo = ImageTk.PhotoImage(img, master=self.w)
+            tk.Label(self.tip, image=self.photo, **kw).pack()
+        else:
+            tk.Label(self.tip, text=text, padx=8, pady=4, **kw).pack()
+
+    def hide(self, _e=None):
+        if self.after:
+            self.w.after_cancel(self.after)
+            self.after = None
+        if self.tip is not None:
+            try:
+                self.tip.destroy()
+            except Exception:
+                pass
+        self.tip, self.photo = None, None
+        if _e is not None:
+            self.key = None

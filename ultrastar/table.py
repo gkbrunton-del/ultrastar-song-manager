@@ -133,8 +133,11 @@ class Table:
         c.bind("<space>", lambda e: self.selected is not None and self.toggle(self.selected))
         # hover text: head_tips[column key] over a header, cell_tip(row, key) over a cell
         self.head_tips, self.cell_tip = {}, None
-        from .widgets import Tooltip
+        from .widgets import ImageHover, Tooltip
         self.tooltip = Tooltip(c, self._tip_text, per_event=True)
+        # a picture over a cell: cell_image(row, key) -> (path, text) or None
+        self.cell_image = None
+        self.image_hover = ImageHover(c, self._image_at)
 
     # ------------------------------------------------------------ data ---
     def set_rows(self, rows):
@@ -239,6 +242,7 @@ class Table:
         return max(1, (h - self.HEAD_H) // self.ROW_H)
 
     def scroll(self, n):
+        self.image_hover.hide()
         self.top = max(0, min(self.top + n, len(self.rows) - self.visible_rows()))
         self.redraw()
 
@@ -298,6 +302,12 @@ class Table:
             return self.head_tips.get(col.key, "")
         row = self._row_at(e.y)
         return (self.cell_tip(row, col.key) or "") if row and self.cell_tip else ""
+
+    def _image_at(self, e):
+        if not self.cell_image or e.y < self.HEAD_H:
+            return None
+        col, row = self._col_at(e.x), self._row_at(e.y)
+        return self.cell_image(row, col.key) if row and col else None
 
     def _row_at(self, y):
         if y < self.HEAD_H:

@@ -116,6 +116,18 @@ def cell_tip(row, key):
     return ""
 
 
+def cover_image(row, key):
+    """Hovering the Cover cell: the song's cover, or a word on why not."""
+    if key != "cover":
+        return None
+    e = row["entry"]
+    if not e.cover:
+        return None
+    if not row["cover"]:                      # the Health Check found it blank on disk
+        return ("", "damaged cover")
+    return (e.cover, "")
+
+
 def to_row(e, health_texts=None):
     bad = library.issue_kinds(e.issue)            # a damaged file counts as missing
     return {"id": e.folder, "artist": e.artist, "title": e.title, "year": e.year,
@@ -236,6 +248,7 @@ class InventoryTab:
         self.table.sort("artist", desc=False)
         self.table.head_tips = HEAD_TIPS
         self.table.cell_tip = cell_tip
+        self.table.cell_image = cover_image
 
         # ---- the selected songs: click a row, Ctrl/Shift+click or tick boxes
         # for more.  "1" actions need exactly one song; "n" ones work on all.
