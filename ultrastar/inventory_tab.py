@@ -1147,6 +1147,25 @@ def ask_artist_title(root, heading, artist="", title=""):
     return result.get("v")
 
 
+def watch(app, entry, url, report):
+    """Watch a candidate video for a song: with the song's UltraStar file and
+    music when it has them (player.watch_with_chart: streamed, no download),
+    else - or when streaming fails - the downloading Watch window."""
+    from .videoplayer import show_video
+
+    def plain():
+        try:
+            show_video(app, url, entry.name)
+            report("")
+        except Exception as e:                  # noqa: BLE001 - shown to the user
+            report(f"Can't play the video: {e}")
+    if entry.chart and entry.mp3:
+        from .player import watch_with_chart
+        watch_with_chart(app, url, entry.chart, label=url, report=report, fallback=plain)
+    else:
+        plain()
+
+
 def video_url_ok(text):
     """A link Replace Video can use: an http(s) address (YouTube or any site
     yt-dlp knows)."""
@@ -1236,11 +1255,15 @@ class ReplaceVideoDialog:
     def watch(self):
         url = self.url()
         if video_url_ok(url):
-            from .videoplayer import show_video
-            try:
-                show_video(self.app, url, self.entry.name)
-            except Exception as e:              # noqa: BLE001 - shown to the user
-                self.msg.config(text=f"Can't play the video: {e}")
+            if self._restricted():
+                from .sources.video import AGE_RESTRICTED
+                self.msg.config(text=AGE_RESTRICTED)
+                return
+            watch(self.app, self.entry, url, lambda t: self._say(t))
+
+    def _say(self, text):
+        if self.win.winfo_exists():
+            self.msg.config(text=text)
 
     def use(self):
         url = self.url()
@@ -2133,11 +2156,8 @@ class BetterVideoDialog:
     def watch(self):
         sel = self.chosen()
         if len(sel) == 1:
-            from .videoplayer import show_video
-            try:
-                show_video(self.app, sel[0].better["url"], sel[0].entry.name)
-            except Exception as e:              # noqa: BLE001 - shown to the user
-                self.status.config(text=f"Can't play the video: {e}")
+            watch(self.app, sel[0].entry, sel[0].better["url"],
+                  lambda t: self._alive() and self.status.config(text=t))
 
     def replace(self):
         from tkinter import messagebox

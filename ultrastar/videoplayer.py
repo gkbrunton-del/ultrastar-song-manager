@@ -83,6 +83,26 @@ def fetch(url, folder=None, progress=lambda t: None):
     return cached(folder, vid)
 
 
+def fetch_picture(url, folder=None, progress=lambda t: None):
+    """Just the picture of a video, small (video.PICTURE_FORMAT, <= 480p, no
+    sound): what watching a candidate with the song's own music needs.  Kept
+    in the same cache as fetch.  -> the video file."""
+    from .sources import audio_extract, video
+    folder = folder or cache_dir()
+    os.makedirs(folder, exist_ok=True)
+    vid = video_id(url) + ".picture"
+    hit = next((os.path.join(folder, f) for f in os.listdir(folder)
+                if f.startswith(vid + ".") and not f.endswith((".part", ".ytdl"))), None)
+    if hit:
+        now = time.time()
+        os.utime(hit, (now, now))
+        return hit
+    path, _info = video.download(url, os.path.join(folder, vid), progress=progress,
+                                 ffmpeg=audio_extract.find_ffmpeg(), fmt=video.PICTURE_FORMAT)
+    prune(folder)
+    return path
+
+
 def fmt(t):
     t = max(0, int(t))
     return f"{t // 60}:{t % 60:02d}"

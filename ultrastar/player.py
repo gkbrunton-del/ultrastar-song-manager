@@ -242,10 +242,14 @@ class SongPreview:
     BAR_EMPTY, BAR_EDGE = "#1d3550", "#8fdcff"
     SUNG, NOW, TODO, NEXT = "#5ad1ff", "#ffffff", "#ffffff", "#a8a8b8"
 
-    def __init__(self, master, path):
+    def __init__(self, master, path, video=None, label=""):
+        """video: another video file to show with the song's music and notes
+        (Replace Video / Better Video(s) > Watch, videoplayer.fetch_picture):
+        its offset starts at 0 and [ ] nudge it.  label names it in the title."""
         import tkinter as tk
         self.tk = tk
         self.path = path
+        self.trying = video is not None
         self.doc = ChartDoc(path)
         self.lines = song_lines(self.doc)
         if not self.lines:
@@ -256,7 +260,9 @@ class SongPreview:
         except ValueError:
             self.videogap = 0.0
         self.mp3 = _tag_file(folder, self.doc.tag("MP3") or self.doc.tag("AUDIO"))
-        self.video_path = find_media(path, self.doc.tag("VIDEO"), VIDEO_EXTS)
+        self.video_path = video or find_media(path, self.doc.tag("VIDEO"), VIDEO_EXTS)
+        if self.trying:
+            self.videogap = 0.0            # an unknown video: lined up by hand ([ ])
         self.cover_path = find_media(path, self.doc.tag("COVER") or self.doc.tag("BACKGROUND"),
                                      IMAGE_EXTS)
         self.end = self.lines[-1][-1]["end"] + 3.0
@@ -270,7 +276,8 @@ class SongPreview:
 
         self.win = tk.Toplevel(master) if master is not None else tk.Tk()
         title = self.doc.tag("ARTIST") + " - " + self.doc.tag("TITLE")
-        self.win.title("Preview Song - " + title.strip(" -"))
+        self.win.title("Preview Song - " + title.strip(" -")
+                       + (f"  with  {label}" if label else ""))
         self.win.geometry("1280x760")
         self.win.configure(bg="black")
         self.cv = tk.Canvas(self.win, bg="black", highlightthickness=0)
@@ -288,6 +295,10 @@ class SongPreview:
         w.bind("<Home>", lambda e: self.seek(0))
         w.bind("<Escape>", lambda e: self.close())
         w.bind("<F11>", lambda e: self.fullscreen())
+        if self.trying:                       # line the video up with the music
+            for key, step in (("<bracketleft>", -0.1), ("<bracketright>", 0.1),
+                              ("<braceleft>", -1.0), ("<braceright>", 1.0)):
+                w.bind(key, lambda e, s=step: self.nudge(s))
         self.cv.bind("<Double-Button-1>", lambda e: self.fullscreen())
         self.cv.bind("<Button-1>", self._click)
         w.bind("<Destroy>", self._destroyed)
@@ -327,6 +338,18 @@ class SongPreview:
                 self.still = Image.open(self.cover_path).convert("RGB")
             except Exception:
                 self.still = None
+
+    def nudge(self, step):
+        """Move the tried video against the music (like #VIDEOGAP)."""
+        self.videogap = round(self.videogap + step, 2)
+        self._frame_key = None
+
+    def video_note(self):
+        """The offset line while another video is being tried."""
+        if self.trying:
+            return (f"video offset {self.videogap:+.1f} s   ([ ] move it 0.1 s, "
+                    "Shift+[ ] 1 s)")
+        return ""
 
     # ---- clock (same idea as the Chart Editor) --------------------------
     def position(self):
@@ -488,7 +511,7 @@ class SongPreview:
                            font=self.f_now, tags="ov")        # countdown in long gaps
         self.draw_progress(t, W, H)
         status = "" if self.playing else "Paused  -  Space plays"
-        msg = "   ".join([status] + self.messages).strip()
+        msg = "   ".join([status] + self.messages + [self.video_note()]).strip()
         if msg:
             cv.create_text(12, 10, anchor="nw", text=msg, fill="#e0e0e0",
                            font=self.f_small, tags="ov")
@@ -542,7 +565,7 @@ class SongPreview:
             # paused (or stopped) and nothing else changed: the picture on
             # screen is already right, so don't rebuild it every tick
             key = (t, self.playing, self.cv.winfo_width(), self.cv.winfo_height(),
-                   tuple(self.messages))
+                   tuple(self.messages), self.video_note(), self.videogap)
             if key != self._drawn:
                 self.draw(t)
                 self._drawn = key
@@ -566,6 +589,33 @@ class SongPreview:
                     pass
             if self.video is not None:
                 self.video.close()
+
+
+def watch_with_chart(app, url, chart, label="", report=lambda text: None, fallback=None):
+    """Watch a YouTube video as the song would look with it: only its picture
+    is fetched (small, videoplayer.fetch_picture: seconds, not a full
+    download plus sound conversion), shown under the song's own notes and
+    lyrics with the song's own mp3 as the sound.  Fetched off the Tk thread.
+    An age-restricted video says so; any other failure falls back to
+    fallback() (the old Watch window)."""
+    from . import videoplayer
+    from .sources import video
+
+    def done(path):
+        try:
+            SongPreview(app.root, chart, video=path, label=label or url)
+            report("")
+        except Exception as e:                 # noqa: BLE001 - shown to the user
+            report(f"Can't show the song with this video: {e}")
+
+    def failed(err):
+        if isinstance(err, video.AgeRestricted) or fallback is None:
+            report(str(err).splitlines()[0] if str(err) else "Can't play this video")
+        else:
+            fallback()
+    report("Fetching the video...")
+    app.run_bg(lambda r: videoplayer.fetch_picture(url, progress=r), done, failed,
+               progress=report)
 
 
 def show_song_preview(path, master=None):

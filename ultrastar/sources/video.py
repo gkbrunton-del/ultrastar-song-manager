@@ -201,6 +201,12 @@ def max_height(url):
     return int(max(hs + [(info or {}).get("height") or 0]))
 
 
+# for watching a candidate with the song's own music: the picture only, small, so
+# it arrives in a few seconds (no sound to fetch or convert)
+PICTURE_FORMAT = ("bv*[vcodec^=avc1][height<=480]/bv*[ext=mp4][height<=480]/"
+                  "bv*[height<=480]/b[height<=480]/b")
+
+
 # H.264 in mp4 up to 1080p plays everywhere (and in OpenCV); else the best there is
 FORMAT = ("bv*[vcodec^=avc1][height<=1080]+ba/"
           "bv*[ext=mp4][height<=1080]+ba/"

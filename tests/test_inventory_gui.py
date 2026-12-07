@@ -1297,3 +1297,18 @@ def test_hovering_the_cover_cell_shows_the_cover(tmp_path, root):
     label = hover.tip.winfo_children()[0]
     assert label.cget("text") == "damaged cover"
     hover.hide()
+
+
+def test_watch_shows_a_candidate_with_the_song_when_it_has_a_chart(monkeypatch):
+    from ultrastar import player, videoplayer
+    calls = []
+    monkeypatch.setattr(player, "watch_with_chart",
+                        lambda app, url, chart, label="", report=None, fallback=None:
+                        calls.append(("chart", chart)))
+    monkeypatch.setattr(videoplayer, "show_video", lambda app, url, title="":
+                        calls.append(("plain", title)))
+    full = library.SongEntry(folder="/lib/A - B", chart="/lib/A - B/A - B.txt", mp3="m")
+    bare = library.SongEntry(folder="/lib/C - D", mp3="m")
+    inventory_tab.watch(None, full, "u", lambda t: None)
+    inventory_tab.watch(None, bare, "u", lambda t: None)
+    assert calls == [("chart", "/lib/A - B/A - B.txt"), ("plain", "C - D")]

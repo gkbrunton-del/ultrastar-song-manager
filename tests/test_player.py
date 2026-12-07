@@ -179,3 +179,53 @@ def test_video_frames_are_decoded_off_the_tk_thread():
     r.close()
     r._thread.join(2)
     assert r.src.closed
+
+
+def test_watching_a_candidate_shows_the_song_over_its_picture(tmp_path, monkeypatch):
+    """Replace Video / Better Video(s) > Watch: the candidate's picture under
+    the song's notes, the offset nudged with [ ]; an age-restricted video
+    says so, any other failure falls back to the old Watch window."""
+    import types
+
+    from ultrastar import videoplayer
+    from ultrastar.sources import video
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        pytest.skip(f"no display: {e}")
+    root.withdraw()
+    try:
+        made, said, fell = [], [], []
+        monkeypatch.setattr(player, "VideoReader", lambda path: types.SimpleNamespace(
+            path=path, at=lambda t: None, pos=-1, close=lambda: None))
+        monkeypatch.setattr(videoplayer, "fetch_picture",
+                            lambda url, progress: progress("Downloading 50%") or "pic.mp4")
+        real = player.SongPreview
+        monkeypatch.setattr(player, "SongPreview",
+                            lambda *a, **k: made.append(real(*a, **k)) or made[-1])
+        app = types.SimpleNamespace(root=root, run_bg=lambda fn, done, failed=None,
+                                    progress=None: done(fn(progress)))
+        player.watch_with_chart(app, "https://youtu.be/x", chart(tmp_path, ["#VIDEOGAP:3"]),
+                                "candidate", said.append, lambda: fell.append(1))
+        w = made[0]
+        assert w.video.path == "pic.mp4" and w.trying and w.videogap == 0.0
+        assert "with  candidate" in w.win.title()
+        assert said == ["Fetching the video...", "Downloading 50%", ""]
+        w.nudge(0.1)
+        w.nudge(1.0)
+        assert w.videogap == 1.1 and "+1.1 s" in w.video_note()
+        w.close()
+
+        def age(fn, done, failed=None, progress=None):
+            failed(video.AgeRestricted())
+        app.run_bg = age
+        player.watch_with_chart(app, "u", chart(tmp_path), report=said.append,
+                                fallback=lambda: fell.append(1))
+        assert said[-1] == video.AGE_RESTRICTED and fell == []
+        app.run_bg = lambda fn, done, failed=None, progress=None: failed(OSError("x"))
+        player.watch_with_chart(app, "u", chart(tmp_path), report=said.append,
+                                fallback=lambda: fell.append(1))
+        assert fell == [1]
+        root.update()
+    finally:
+        root.destroy()
