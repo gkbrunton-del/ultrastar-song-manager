@@ -130,14 +130,16 @@ and GPU set-up notes.
 
 1. Update `installer/requirements-lock.txt` if the libraries changed
    (`python installer/make_lock.py` in a venv that passes `python run_tests.py full`).
-2. Tag and push:
+2. Put the version's "What's new" at the top of `installer/release-notes.md` (it opens the
+   release page).
+3. Tag and push:
 
    ```
    git tag v1.0.0
    git push origin v1.0.0
    ```
 
-3. The **Release** workflow (`.github/workflows/release.yml`) builds
+4. The **Release** workflow (`.github/workflows/release.yml`) builds
    `UltraStarSongManager-Setup-1.0.0.exe` (Inno Setup), `UltraStarSongManager-1.0.0.zip`
    and `SHA256SUMS.txt`, and publishes them as the GitHub release for the tag.
    *Run workflow* on the Actions tab builds the same files as a test, without a release.

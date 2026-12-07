@@ -1,3 +1,29 @@
+## What's new in 1.2.0
+
+**Health Check fixes more by itself**
+- The Fix column says what can be done: Auto, Restore, Repair, Find Cover, Generate (blank = needs you).
+- **Fix** now also mends overlapping and zero-length notes, a missing E line, a #GAP with text in it,
+  file names pointing at missing files (when another file in the folder fits) and old leftover temp files.
+  Only the fixed lines change; a broken #BPM is restored from the newest good backup.
+- **Queue Fixes** sends the rest to Song Downloads (repair music/video), the cover search and the Generator.
+- **Undo Last Fix Run** puts every karaoke file of the last Fix back. Click a heading to sort the list.
+
+**Better videos**
+- **Better Video(s)...** (Inventory and Health Check) searches YouTube for a video that matches as well,
+  is about as long as the song and has a sharper picture; tick and **Replace Selected**. Match levels
+  (High / Medium / Low), lengths and tooltips explain each find.
+- **Watch** shows a candidate video under your song's own music and words, and starts in seconds.
+- Age-restricted YouTube videos: an automatic pick tries the next match; a hand-picked one says so in one line.
+
+**Inventory and editor**
+- New **Resolution** column (sortable, filter `res<720`); hover the Cover tick to see the cover.
+- The UltraStar File Editor outlines notes that overlap the next one in red.
+
+**Safer and smoother** (desk-check fixes)
+- No more freezes: renames, deletes, generation checks and file reads run in the background.
+- Data safety: atomic writes, backups before every change, Recycle Bin checks, renames that undo on failure,
+  repairs that keep the old file until the new one is in place, CP1252 charts kept byte for byte.
+
 ## Install
 
 1. Download **UltraStarSongManager-Setup-*.exe** below and run it (no administrator rights needed).
