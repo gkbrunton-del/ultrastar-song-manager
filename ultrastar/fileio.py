@@ -42,6 +42,25 @@ def write_text(path, text, encoding="utf-8", errors="strict"):
     atomic_write(path, text.encode(encoding, errors))
 
 
+def same_bytes(a, b, chunk=1 << 20):
+    """True when two files hold the same bytes, read every time.  (filecmp.cmp
+    remembers its answers by size and modified time, so a file rewritten with
+    other bytes of the same size in the same clock tick still counted as the
+    same: a missed backup, an mp3 not replaced.)"""
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            while True:
+                x, y = fa.read(chunk), fb.read(chunk)
+                if x != y:
+                    return False
+                if not x:
+                    return True
+    except OSError:
+        return False
+
+
 def keep_original(chart):
     """The one-off '<chart>.bak' next to a chart: a copy of the very first
     original, made before the first overwrite and never replaced.  Nothing to

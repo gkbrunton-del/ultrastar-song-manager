@@ -359,7 +359,9 @@ def test_a_different_mp3_never_overwrites_the_library_copy_in_place(tmp_path, mo
     logs = []
     assert pipeline.place_mp3(str(src), str(out), "A - B", logs.append) == str(out / "A - B.mp3")
     assert trashed == [] and logs == []                      # identical: left alone
-    src.write_bytes(b"new music")
+    st = os.stat(src)
+    src.write_bytes(b"new music")                            # same size...
+    os.utime(src, ns=(st.st_atime_ns, st.st_mtime_ns))      # ...and time: a fast PC (CI)
     pipeline.place_mp3(str(src), str(out), "A - B", logs.append)
     assert trashed == [("A - B.mp3", b"old music")]
     assert (out / "A - B.mp3").read_bytes() == b"new music"

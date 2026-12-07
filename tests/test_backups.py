@@ -108,3 +108,19 @@ def test_failed_backup_raises_and_nothing_is_overwritten(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         doc.save()
     assert "Bye" in open(p, encoding="utf-8").read()
+
+
+def test_a_chart_changed_to_the_same_size_in_the_same_tick_is_still_backed_up(tmp_path):
+    """filecmp remembered "same" by size and time: a chart rewritten with other
+    bytes of the same size within one clock tick got no backup (fileio.same_bytes)."""
+    from ultrastar import fileio
+    p = tmp_path / "A - B.txt"
+    p.write_bytes(b"#BPM:300\n: 0 1 1 a\n")
+    first = backups.make_backup(str(p), "one")
+    st = os.stat(p)
+    assert backups.make_backup(str(p), "same") is None     # same as the newest copy
+    p.write_bytes(b"#BPM:300\n: 0 1 1 b\n")                 # other bytes, same size...
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))        # ...and the same time
+    assert backups.make_backup(str(p), "two") is not None
+    assert fileio.same_bytes(first, first) and not fileio.same_bytes(first, str(p))
+    assert not fileio.same_bytes(first, str(tmp_path / "gone"))

@@ -245,15 +245,14 @@ def place_mp3(src, out, name, log=print):
     folder is used where it is.  Else it is copied to <name>.mp3: a different
     file already there is not overwritten in place - it goes to the Recycle
     Bin (or is kept as .replaced) and the copy goes in in one step."""
-    import filecmp
+    from .fileio import same_bytes
     if os.path.normcase(os.path.dirname(os.path.abspath(src))) == \
             os.path.normcase(os.path.abspath(out)):
         return os.path.abspath(src)
     dst = os.path.join(out, name + ".mp3")
     if os.path.exists(dst) and os.path.samefile(src, dst):
         return dst
-    if os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(src) \
-            and filecmp.cmp(src, dst, shallow=False):
+    if os.path.exists(dst) and same_bytes(src, dst):
         return dst
     tmp = os.path.join(out, name + ".mp3.part")
     shutil.copyfile(src, tmp)

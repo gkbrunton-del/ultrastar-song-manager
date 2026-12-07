@@ -14,12 +14,11 @@ original, is still made by the editor and the Inventory as before.)
 
 No Tk here."""
 import datetime as _dt
-import filecmp
 import json
 import os
 import shutil
 
-from .fileio import atomic_write
+from .fileio import atomic_write, same_bytes
 
 BACKUP_DIR = ".backups"
 INDEX = "index.json"
@@ -90,7 +89,7 @@ def make_backup(path, reason="", keep=KEEP, now=None, force=False):
         if not os.path.isfile(path):
             return None
         prev = list_backups(path)
-        if prev and not force and filecmp.cmp(prev[0]["file"], path, shallow=False):
+        if prev and not force and same_bytes(prev[0]["file"], path):
             return None
         d = backup_dir(path)
         os.makedirs(d, exist_ok=True)
