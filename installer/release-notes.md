@@ -8,6 +8,9 @@ Fixes for 1.2.0:
 - A new mp3 of the same size as the song's old one, or a karaoke file changed within the same second,
   could be taken for "unchanged": the old mp3 was kept, or no backup made. Files are now compared byte for byte.
 
+Also new: **Year/Genre** with several songs selected looks every one up again (also those that already
+have both) and shows what would change before writing; untick any you set yourself.
+
 See 1.2.0 below for everything new in this version line.
 
 ## New in 1.2.0
