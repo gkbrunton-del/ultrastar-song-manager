@@ -1,4 +1,14 @@
-## What's new in 1.2.0
+## What's new in 1.2.1
+
+Fixes for 1.2.0:
+- No more silent playback: muting or turning down a Watch window no longer silences every later
+  Preview Song, Watch or UltraStar File Editor, and closing one player window no longer takes the
+  music away from another that is still open.
+- Better Video(s): no more "Item ... already exists" errors after **Replace Selected** while a search runs.
+
+See 1.2.0 below for everything new in this version line.
+
+## New in 1.2.0
 
 **Health Check fixes more by itself**
 - The Fix column says what can be done: Auto, Restore, Repair, Find Cover, Generate (blank = needs you).
