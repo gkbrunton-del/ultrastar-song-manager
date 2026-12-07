@@ -160,3 +160,51 @@ def align_headings(tree):
     default), like the Inventory's table: left for text, right for numbers."""
     for c in tree["columns"]:
         tree.heading(c, anchor=tree.column(c, "anchor"))
+
+
+def mmss(seconds):
+    """3:17 for 197 s; "" when unknown."""
+    if not seconds:
+        return ""
+    s = int(round(seconds))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def seconds_of(text):
+    """197.0 for "3:17" (the last m:ss in the text), None when there is none."""
+    import re
+    got = re.findall(r"(\d+):(\d\d)", text or "")
+    return int(got[-1][0]) * 60 + int(got[-1][1]) if got else None
+
+
+class TreeSorter:
+    """Click a Treeview column heading to sort the rows by it, click again to
+    reverse; the sorted heading shows an arrow.  keys: {column: fn(text) ->
+    sort key} where the shown text doesn't sort right (default: numbers
+    numerically, text case-insensitively, blanks last: table.sort_key).
+    Call apply() after refilling the list to keep the order."""
+
+    def __init__(self, tree, keys=None):
+        self.tree, self.keys = tree, dict(keys or {})
+        self.col, self.desc = None, False
+        self.titles = {c: tree.heading(c, "text") for c in tree["columns"]}
+        for c in tree["columns"]:
+            tree.heading(c, command=lambda c=c: self.sort(c))
+
+    def sort(self, col, desc=None):
+        self.desc = (not self.desc if col == self.col else False) if desc is None else desc
+        self.col = col
+        self.apply()
+
+    def apply(self):
+        if not self.col:
+            return
+        from .table import sort_key
+        key, t = self.keys.get(self.col, sort_key), self.tree
+        rows = sorted(t.get_children(""), key=lambda i: key(t.set(i, self.col)),
+                      reverse=self.desc)
+        for n, iid in enumerate(rows):
+            t.move(iid, "", n)
+        for c, title in self.titles.items():
+            arrow = ("  ▼" if self.desc else "  ▲") if c == self.col else ""
+            t.heading(c, text=title + arrow)

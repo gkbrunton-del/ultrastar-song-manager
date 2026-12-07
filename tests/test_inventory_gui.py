@@ -1134,3 +1134,70 @@ def test_replace_video_dialog_greys_out_age_restricted_videos(tmp_path, root, mo
     dlg.use()
     assert queued == [] and dlg.msg.cget("text") == video.AGE_RESTRICTED
     dlg.win.destroy()
+
+
+def test_health_check_columns_sort_by_clicking_their_headings(tmp_path, root, monkeypatch):
+    song(tmp_path, "B - Song", chart=False)                     # error, Generate
+    song(tmp_path, "A - Song")                                  # info, Auto (preview)
+    app, inv = _inventory(tmp_path, root)
+    inv.health_btn.invoke()
+    root.update()
+    hd = inv._health_dialog
+    t = hd.tree
+
+    def col(c):
+        return [t.set(i, c) for i in t.get_children()]
+    hd.sorter.sort("song")
+    assert col("song") == sorted(col("song")) and t.heading("song", "text") == "Song  ▲"
+    hd.sorter.sort("song")                                      # again: reversed
+    assert col("song") == sorted(col("song"), reverse=True)
+    assert t.heading("song", "text") == "Song  ▼"
+    hd.sorter.sort("sev")
+    ranks = [inventory_tab.SEVERITY_RANK[v] for v in col("sev")]
+    assert ranks == sorted(ranks) and t.heading("song", "text") == "Song"
+    hd.sorter.sort("fix")
+    assert col("fix")[0] == "Auto"
+    hd.fill()                                                   # a refill keeps the order
+    assert col("fix")[0] == "Auto"
+    hd.win.destroy()
+
+
+def test_tree_sorter_numbers_blanks_and_custom_keys(root):
+    from tkinter import ttk
+
+    from ultrastar.widgets import TreeSorter, mmss, seconds_of
+    t = ttk.Treeview(root, columns=("n", "len"), show="headings")
+    for v in (("10", "1:05 → 3:19"), ("9", "? → 0:59"), ("", "2:00 → 2:01")):
+        t.insert("", "end", values=v)
+    s = TreeSorter(t, {"len": lambda v: seconds_of(v) or 0})
+    s.sort("n")
+    assert [t.set(i, "n") for i in t.get_children()] == ["9", "10", ""]
+    s.sort("len")
+    assert [t.set(i, "len")[-4:] for i in t.get_children()] == ["0:59", "2:01", "3:19"]
+    assert mmss(197.4) == "3:17" and mmss(0) == "" and seconds_of("x") is None
+
+
+def test_better_videos_show_and_sort_lengths(tmp_path, root, monkeypatch):
+    from ultrastar import videocheck
+    for n in ("A - One", "B - Two"):
+        song(tmp_path, n)
+        (tmp_path / n / f"{n}.mp4").write_bytes(b"x")
+    app, inv = _inventory(tmp_path, root)
+    lens = {"A - One": (197, 199, 196), "B - Two": (240, 230, 238)}
+
+    def check(e):
+        vlen, new, music = lens[e.name]
+        return videocheck.Result(e, height=360, video_len=vlen, music_len=music, better={
+            "url": "u" + e.name, "title": "t", "channel": "c", "score": 90, "height": 720,
+            "duration": new})
+    monkeypatch.setattr(videocheck, "check_song", check)
+    bd = inv.better_videos([r["entry"] for r in inv.all_rows])
+    t = bd.tree
+    rows = {t.set(i, "song"): (t.set(i, "music"), t.set(i, "len")) for i in t.get_children()}
+    assert rows["A - One"] == ("3:16", "3:17 → 3:19")
+    assert rows["B - Two"] == ("3:58", "4:00 → 3:50")
+    bd.sorter.sort("len")
+    assert [t.set(i, "song") for i in t.get_children()] == ["A - One", "B - Two"]
+    bd.sorter.sort("music", desc=True)
+    assert [t.set(i, "song") for i in t.get_children()] == ["B - Two", "A - One"]
+    bd.win.destroy()

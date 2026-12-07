@@ -1517,6 +1517,7 @@ class BackupDialog:
 
 
 
+SEVERITY_RANK = {"error": 0, "warning": 1, "info": 2}
 FIX_NOW = ("auto", "restore")                 # the Health Check's Fix button
 FIX_QUEUED = ("repair", "cover", "generate")  # its Queue Fixes button
 
@@ -1588,6 +1589,12 @@ class HealthDialog:
         self.problems = {}
         self.fixing = False
         self.last_run = None             # (backup reason, folders) of the last Fix run
+        # click a heading to sort by it (Severity: errors first; Fix: Auto first)
+        from .widgets import TreeSorter
+        fix_order = ["Auto", "Restore", "Repair", "Find Cover", "Generate", ""]
+        self.sorter = TreeSorter(self.tree, {
+            "sev": lambda v: SEVERITY_RANK.get(v, 9),
+            "fix": lambda v: fix_order.index(v) if v in fix_order else 9})
         self.fill()
         self.tree.bind("<<TreeviewSelect>>", lambda ev: self._buttons())
         # Ctrl+A selects every problem (Fix then fixes them all), Enter / double-click opens one
@@ -1631,6 +1638,8 @@ class HealthDialog:
             self.problems[iid] = p
             self.tree.insert("", "end", iid=iid, values=(
                 p.name, p.severity, f"[{p.key}] {p.text}" if p.key else p.text, p.label))
+        if hasattr(self, "sorter"):
+            self.sorter.apply()             # a refill keeps the chosen order
 
     def chosen(self):
         sel = self.tree.selection() or self.tree.get_children()
@@ -1918,9 +1927,9 @@ class BetterVideoDialog:
             fill="x")
         box = ttk.Frame(f)
         box.pack(fill="both", expand=True, pady=10)
-        cols = (("song", "Song", 220), ("now", "Now", 60), ("title", "Better video", 300),
-                ("channel", "Channel", 150), ("res", "Picture", 64), ("score", "Match", 110),
-                ("link", "Link", 230))
+        cols = (("song", "Song", 200), ("now", "Now", 56), ("title", "Better video", 270),
+                ("channel", "Channel", 130), ("res", "Picture", 60), ("score", "Match", 100),
+                ("music", "Music", 56), ("len", "Video length", 100), ("link", "Link", 200))
         self.tree = ttk.Treeview(box, columns=[c[0] for c in cols], show="headings",
                                  selectmode="extended")
         for key, title, w in cols:
@@ -1933,6 +1942,16 @@ class BetterVideoDialog:
         from .widgets import list_keys
         list_keys(self.tree, on_change=self._buttons, on_activate=self.watch)
         self.tree.bind("<<TreeviewSelect>>", lambda ev: self._buttons())
+        from .widgets import TreeSorter, seconds_of
+
+        def first_int(v):
+            import re
+            m = re.match(r"-?\d+", v or "")
+            return int(m.group()) if m else -1
+        # Video length sorts by the new video's length (the one after the arrow)
+        self.sorter = TreeSorter(self.tree, {
+            "now": first_int, "res": first_int, "score": first_int,
+            "music": lambda v: seconds_of(v) or 0, "len": lambda v: seconds_of(v) or 0})
         bottom = ttk.Frame(f)
         bottom.pack(fill="x")
         self.status = ttk.Label(bottom, text="", style="Status.TLabel")
@@ -1974,9 +1993,13 @@ class BetterVideoDialog:
             self.results[iid] = r
             self.found += 1
             now = "unknown" if r.score is None else str(r.score)
+            from .widgets import mmss
             self.tree.insert("", "end", iid=iid, values=(
                 r.entry.name, res_text(r.height), c.get("title", ""), c.get("channel", ""),
-                res_text(c.get("height")), f"{c.get('score')} (now {now})", c.get("url", "")))
+                res_text(c.get("height")), f"{c.get('score')} (now {now})",
+                mmss(r.music_len), f"{mmss(r.video_len) or '?'} → "
+                f"{mmss(c.get('duration')) or '?'}", c.get("url", "")))
+            self.sorter.apply()
         self.status.config(text=f"Searching YouTube: {self.done_n} of {len(self.entries)}, "
                            f"{self.found} better video(s) found")
         self._buttons()

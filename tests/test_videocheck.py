@@ -132,3 +132,9 @@ def test_age_restricted_candidates_are_never_suggested(tmp_path, monkeypatch):
     r = videocheck.check_song(e, find=lambda a, t, length=0: {"candidates": [dict(OFFICIAL)]},
                               height_of=height_of, probe=lambda p: (360, 258.0))
     assert r.better is None and ytmatch.is_restricted(OFFICIAL)     # remembered
+
+
+def test_result_carries_the_video_and_music_lengths(tmp_path, monkeypatch):
+    e = entry(tmp_path)
+    r, _ = run(e, [OFFICIAL], {OFFICIAL["url"]: 1080}, monkeypatch=monkeypatch, length=257.0)
+    assert (r.video_len, r.music_len) == (258.0, 257.0)

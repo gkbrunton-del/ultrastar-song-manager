@@ -32,6 +32,8 @@ class Result:
     score: object = None          # current video's match score (None = unknown)
     better: dict = None           # the candidate (ytmatch fields + "height") or None
     note: str = ""                # why there is none (no video, already 1080p...)
+    video_len: float = 0          # current video's length (s), 0 = unknown
+    music_len: float = 0          # the song's mp3 length (s), 0 = unknown
     source: dict = field(default_factory=dict)
 
 
@@ -96,14 +98,15 @@ def check_song(e, find=None, height_of=None, probe=None):
         r.note = "no video (Repair gets one)"
         return r
     h, vlen = probe(e.video)
-    r.height = int(h or 0)
+    r.height, r.video_len = int(h or 0), float(vlen or 0)
     if not r.height:
         r.note = "couldn't read the video's size"
         return r
     if r.height >= MAX_HEIGHT:
         r.note = f"already {r.height}p"
         return r
-    length = music_length(e) or vlen or 0
+    r.music_len = float(music_length(e) or 0)
+    length = r.music_len or vlen or 0
     src = current_source(e)
     if src:
         r.source = src
