@@ -313,10 +313,8 @@ class SongPreview:
             self.messages.append("no audio file - silent preview")
             return
         try:
-            import pygame
-            pygame.mixer.init()
-            pygame.mixer.music.load(self.mp3)
-            self.pg = pygame
+            from .sound import open_music          # this window's own handle (sound.py)
+            self.pg = open_music(self.mp3)
         except ImportError:
             self.messages.append("for sound:  pip install pygame")
         except Exception as e:

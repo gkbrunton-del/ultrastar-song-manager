@@ -195,9 +195,9 @@ class VideoWindow:
             msgs.append(f"no picture: {e}")
         try:
             import pygame
-            pygame.mixer.init()
-            pygame.mixer.music.load(apath)
-            self.pg = pygame
+
+            from .sound import open_music          # this window's own handle (sound.py)
+            self.pg = open_music(apath)
             self._volume()
             if not self.length:
                 self.length = pygame.mixer.Sound(apath).get_length()

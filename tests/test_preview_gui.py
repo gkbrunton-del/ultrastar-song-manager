@@ -50,6 +50,9 @@ class FakeMusic:
     def unload(self):
         self.calls.append(("unload",))
 
+    def set_volume(self, v):
+        self.volume = v
+
     def get_pos(self):
         return -1 if self.state == "ended" else self.ms
 
@@ -58,7 +61,9 @@ class FakeMusic:
 def fake_pygame(monkeypatch):
     music = FakeMusic()
     pg = types.SimpleNamespace(error=RuntimeError,
-                               mixer=types.SimpleNamespace(init=lambda: None, music=music))
+                               mixer=types.SimpleNamespace(init=lambda: None, music=music,
+                                                           get_init=lambda: True,
+                                                           quit=lambda: None))
     monkeypatch.setitem(sys.modules, "pygame", pg)
     return music
 

@@ -1391,10 +1391,8 @@ class ChartEditor:
             self.audio_msg = "audio file not found - display only"
             return
         try:
-            import pygame
-            pygame.mixer.init()
-            pygame.mixer.music.load(mp3)
-            self.pg = pygame
+            from .sound import open_music          # this window's own handle (sound.py)
+            self.pg = open_music(mp3)
         except ImportError:
             self.audio_msg = "for playback:  pip install pygame"
         except Exception as e:
