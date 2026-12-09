@@ -1,4 +1,10 @@
-## What's new in 1.2.2
+## What's new in 1.2.3
+
+- **Lyrics from a longer version** (an album edit with an extra chorus, for example): when the lyrics repeat a
+  line your version doesn't sing and there's no singing time left for it, new charts leave it out instead of
+  squeezing it in and pushing the next lines out of place (New Order - World in Motion).
+
+## New in 1.2.2
 
 - **YouTube "Sign in to confirm you're not a bot"**: the Song Downloads queue now pauses (the song waits
   instead of every song failing), and Music Search and Better Video(s) stop asking YouTube. If it keeps
