@@ -69,13 +69,37 @@ class _QuietLogger:
     info = warning = error = debug
 
 
+# Song Downloads > "Use my YouTube login from": the user's own browser login,
+# off unless they turn it on (settings "youtube_cookies"); every YouTube
+# request of the app goes through _ydl, also in the worker process
+COOKIE_BROWSERS = {"firefox": "Firefox", "edge": "Edge", "chrome": "Chrome"}
+COOKIE_SETTING = "youtube_cookies"
+
+
+def cookie_browser():
+    """"firefox" / "edge" / "chrome" when the user chose to use their YouTube
+    login from that browser, else ""."""
+    from .. import settings
+    b = (settings.get(COOKIE_SETTING, "") or "").lower()
+    return b if b in COOKIE_BROWSERS else ""
+
+
 def _ydl(opts=None):
     import yt_dlp
     base = {"quiet": True, "no_warnings": True, "noprogress": True,
             "logger": _QuietLogger(),
             "color": {"stdout": "no_color", "stderr": "no_color"}}
+    browser = cookie_browser()
+    if browser:
+        base["cookiesfrombrowser"] = (browser,)
     base.update(opts or {})
-    return yt_dlp.YoutubeDL(base)
+    y = yt_dlp.YoutubeDL(base)
+    if browser:
+        try:
+            y.cookiejar                         # read the login now: a clear error here
+        except Exception as e:                  # noqa: BLE001 - said in one line
+            raise CookieError(browser, e) from None
+    return y
 
 
 def ytdlp_version():
@@ -107,6 +131,24 @@ AGE_RESTRICTED = ("This video is age-restricted on YouTube, so it can't be downl
 
 BOT_CHECK = ("YouTube wants this PC to prove it isn't a bot (too many requests from it in a "
              "short time). Wait an hour or two, then try again; updating yt-dlp can help.")
+
+
+def bot_check_text():
+    """BOT_CHECK, plus what the user can do about it right now."""
+    if cookie_browser():
+        return (BOT_CHECK[:-len("updating yt-dlp can help.")] + "your "
+                f"{COOKIE_BROWSERS[cookie_browser()]} login was used: sign in to YouTube "
+                "there again.")
+    return BOT_CHECK[:-1] + ", or use your YouTube login from Firefox (Song Downloads)."
+
+
+def is_cookie_error(text):
+    """yt-dlp couldn't read the browser's login (no browser / profile, the
+    cookie file locked by the open browser, Chrome/Edge's encryption)."""
+    t = str(text).lower()
+    return "cookie" in t and any(k in t for k in (
+        "could not find", "could not copy", "failed to decrypt", "decrypt", "not found",
+        "permission denied", "locked", "unsupported", "could not", "unable to"))
 
 
 def is_bot_check(text):
@@ -164,15 +206,34 @@ class BotCheck(DownloadFailed):
     """YouTube is throttling this PC ("confirm you're not a bot"): stop asking
     it for a while (the Downloads queue pauses, searches stop)."""
 
-    def __init__(self, msg=BOT_CHECK):
-        super().__init__(msg)
+    def __init__(self, msg=None):
+        super().__init__(msg or bot_check_text())
+
+
+class CookieError(DownloadFailed):
+    """The YouTube login couldn't be read from the chosen browser."""
+
+    def __init__(self, browser, err=""):
+        name = COOKIE_BROWSERS.get(browser, browser)
+        why = (str(err).splitlines() or [""])[0].strip()
+        hint = ("Close Firefox and try again" if browser == "firefox" else
+                f"{name} keeps its login locked while it runs and encrypts it: close {name}, "
+                "or use Firefox instead")
+        super().__init__(f"Couldn't read your YouTube login from {name}"
+                         + (f" ({why})" if why else "") + f". {hint}, or turn "
+                         "\"Use my YouTube login\" off on the Song Downloads tab.")
 
 
 class AgeRestricted(DownloadFailed):
     """YouTube wants a signed-in adult for this video: another video is needed
     (batch.py tries the next match when the video was picked automatically)."""
 
-    def __init__(self, msg=AGE_RESTRICTED):
+    def __init__(self, msg=None):
+        if msg is None:
+            msg = AGE_RESTRICTED if not cookie_browser() else (
+                "This video is age-restricted on YouTube and your "
+                f"{COOKIE_BROWSERS[cookie_browser()]} login can't open it either "
+                "(is the account's age confirmed?). Pick another one.")
         super().__init__(msg)
 
 
@@ -180,6 +241,8 @@ def _failed(err):
     """yt-dlp's DownloadError -> DownloadFailed (AgeRestricted for an age check)."""
     if is_bot_check(err):
         return BotCheck()
+    if cookie_browser() and is_cookie_error(err):
+        return CookieError(cookie_browser(), err)
     if is_age_restricted(err):
         return AgeRestricted()
     return DownloadFailed(explain_error(err))

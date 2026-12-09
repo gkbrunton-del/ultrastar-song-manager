@@ -54,6 +54,21 @@ class DownloadsTab:
         usdb_cb.grid(row=3, column=0, sticky="w", pady=(4, 0))
         self.usdb_cb = usdb_cb
         self.usdb_login_changed()
+        login = ttk.Frame(add)
+        login.grid(row=4, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(login, text="Use my YouTube login from").pack(side="left")
+        self.cookie_choice = tk.StringVar(value=self.cookie_label())
+        cb = ttk.Combobox(login, textvariable=self.cookie_choice, state="readonly", width=9,
+                          values=["Off"] + list(video.COOKIE_BROWSERS.values()))
+        cb.pack(side="left", padx=(6, 0))
+        cb.bind("<<ComboboxSelected>>", lambda e: self.cookie_changed())
+        self.cookie_cb = cb
+        from .widgets import Tooltip
+        Tooltip(cb, "Only when YouTube says \"Sign in to confirm you're not a bot\":\n"
+                    "the app then asks YouTube with the login of the browser you pick here\n"
+                    "(your Google account; nothing is stored by the app). Firefox works best:\n"
+                    "Chrome and Edge lock and encrypt their login on Windows while they run.\n"
+                    "Sign in to YouTube in that browser first.")
         from .widgets import Tooltip
         Tooltip(usdb_cb, "Looks the song up on usdb.animux.de with your own login (Music "
                          "Search > USDB login...).\nWhen it is there, its hand-made chart is "
@@ -322,6 +337,19 @@ class DownloadsTab:
             self.update_buttons()
         self.app.run_bg(work, done, failed, progress=lambda t: self.status.config(text=t))
 
+    @staticmethod
+    def cookie_label():
+        return video.COOKIE_BROWSERS.get(video.cookie_browser(), "Off")
+
+    def cookie_changed(self):
+        """Remember which browser's YouTube login to use ("" = none)."""
+        from . import settings
+        label = self.cookie_choice.get()
+        key = next((k for k, v in video.COOKIE_BROWSERS.items() if v == label), "")
+        settings.put(video.COOKIE_SETTING, key)
+        self.log("YouTube login: " + (f"from {label} (your Google account) from now on"
+                                      if key else "off"))
+
     def usdb_login_changed(self):
         """The USDB tick box works only once a USDB login has signed in."""
         from .credentials import has_valid_login
@@ -544,7 +572,7 @@ class DownloadsTab:
                     # last longer.  The song waits again; the queue pauses.
                     self.running = False
                     self.set_state(it, "waiting", "Waiting (YouTube bot check: try later)")
-                    self.log("PAUSED: " + video.BOT_CHECK)
+                    self.log("PAUSED: " + video.bot_check_text())
                     self.status.config(text="Paused: YouTube asked this PC to prove it isn't "
                                        "a bot. Press Start again in an hour or two.")
                 else:

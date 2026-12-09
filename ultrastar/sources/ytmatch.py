@@ -176,7 +176,11 @@ def mark_restricted(url):
 
 
 def is_restricted(cand):
-    """Age-restricted: the search said so (age_limit >= 18) or a download found out."""
+    """Age-restricted: the search said so (age_limit >= 18) or a download found out.
+    Never when the user's YouTube login is used (it can open them)."""
+    from .video import cookie_browser
+    if cookie_browser():
+        return False
     return (cand.get("age_limit") or 0) >= 18 or bool(
         webcache.get(RESTRICTED, video_id(cand.get("url", ""))))
 

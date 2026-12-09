@@ -349,3 +349,71 @@ def test_youtube_bot_check_gets_its_own_error(monkeypatch, tmp_path):
     with pytest.raises(video.BotCheck):
         ytmatch.search("Oasis Wonderwall")
     assert video.BotCheck.expected                   # no traceback in the log
+
+
+# ---- optional: the user's YouTube login from a browser (never a real browser here) ----
+class _FakeYoutubeDL:
+    made = []
+    fail = None
+
+    def __init__(self, params):
+        self.params = params
+        _FakeYoutubeDL.made.append(params)
+
+    @property
+    def cookiejar(self):
+        if _FakeYoutubeDL.fail:
+            raise _FakeYoutubeDL.fail
+        return {}
+
+
+def _fake_ytdlp(monkeypatch):
+    import yt_dlp
+    _FakeYoutubeDL.made, _FakeYoutubeDL.fail = [], None
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _FakeYoutubeDL)
+
+
+def test_youtube_login_is_off_unless_chosen_and_then_used_everywhere(monkeypatch):
+    from ultrastar import settings
+    _fake_ytdlp(monkeypatch)
+    assert video.cookie_browser() == ""
+    video._ydl({"skip_download": True})
+    assert "cookiesfrombrowser" not in _FakeYoutubeDL.made[-1]
+    settings.put(video.COOKIE_SETTING, "firefox")
+    assert video.cookie_browser() == "firefox"
+    video._ydl({"skip_download": True})                  # downloads, searches, Watch...
+    assert _FakeYoutubeDL.made[-1]["cookiesfrombrowser"] == ("firefox",)
+    settings.put(video.COOKIE_SETTING, "netscape")       # not a browser we offer: off
+    assert video.cookie_browser() == ""
+
+
+def test_a_login_that_cannot_be_read_says_what_to_do(monkeypatch):
+    import pytest
+
+    from ultrastar import settings
+    _fake_ytdlp(monkeypatch)
+    settings.put(video.COOKIE_SETTING, "chrome")
+    _FakeYoutubeDL.fail = OSError("Could not copy Chrome cookie database. See "
+                                  "https://github.com/yt-dlp/yt-dlp/issues/7271")
+    with pytest.raises(video.CookieError) as got:
+        video._ydl()
+    msg = str(got.value)
+    assert msg.startswith("Couldn't read your YouTube login from Chrome (Could not copy")
+    assert "close Chrome, or use Firefox instead" in msg and "\n" not in msg
+    assert video.CookieError.expected                    # no traceback in the log
+    assert video.is_cookie_error("ERROR: could not find firefox cookies database in x")
+    assert not video.is_cookie_error(AGE_MSG)
+
+
+def test_messages_follow_the_login_setting():
+    from ultrastar import settings
+    from ultrastar.sources import ytmatch
+    assert "use your YouTube login from Firefox" in video.bot_check_text()
+    assert str(video.AgeRestricted()) == video.AGE_RESTRICTED
+    c = {"url": "https://www.youtube.com/watch?v=aaaaaaaaaaa", "age_limit": 18}
+    assert ytmatch.is_restricted(c)
+    settings.put(video.COOKIE_SETTING, "firefox")
+    assert "your Firefox login was used" in video.bot_check_text()
+    assert video.is_bot_check(video.bot_check_text())
+    assert "Firefox login can't open it" in str(video.AgeRestricted())
+    assert not ytmatch.is_restricted(c)                  # the login can open it: try it

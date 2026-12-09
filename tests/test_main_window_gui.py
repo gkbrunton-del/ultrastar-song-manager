@@ -724,3 +724,16 @@ def test_youtube_bot_check_pauses_the_queue_and_keeps_the_song(dl, monkeypatch):
     assert t.items[0]["state"] == "waiting" and "bot check" in t.items[0]["status"]
     assert "Press Start again" in t.status.cget("text")
     assert "PAUSED: YouTube wants this PC" in t.logbox.get("1.0", "end")
+
+
+def test_youtube_login_choice_is_remembered(dl):
+    from ultrastar import settings
+    t = dl.tab
+    assert t.cookie_choice.get() == "Off" and t.cookie_cb.cget("values")[0] == "Off"
+    t.cookie_choice.set("Firefox")
+    t.cookie_changed()
+    assert settings.get(video.COOKIE_SETTING) == "firefox"
+    assert "YouTube login: from Firefox" in t.logbox.get("1.0", "end")
+    t.cookie_choice.set("Off")
+    t.cookie_changed()
+    assert settings.get(video.COOKIE_SETTING) == "" and video.cookie_browser() == ""
