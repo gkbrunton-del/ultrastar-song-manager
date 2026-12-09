@@ -32,6 +32,8 @@ def parse(path):
                     t = " " + t
                 new_line = False
                 notes.append((p[0], int(p[1]), int(p[2]), int(p[3]), t))
+    from .fileio import lead_word_spaces           # trailing-space charts read the same
+    notes = [n[:4] + (t,) for n, t in zip(notes, lead_word_spaces([n[4] for n in notes]))]
     bpm = float(hdr["BPM"].replace(",", "."))
     gap = float(hdr.get("GAP", "0").replace(",", ".")) / 1000
     return notes, bpm, gap

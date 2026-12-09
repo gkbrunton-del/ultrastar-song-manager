@@ -374,6 +374,11 @@ def load_ultrastar(path):
     bpm = float(hdr["BPM"].replace(",", "."))
     gap = float(hdr.get("GAP", "0").replace(",", ".")) / 1000.0
     bl = BEAT_NUM / bpm
+    from .fileio import lead_word_spaces           # "would", "~ ", "like" -> " like"
+    for s in {n[5] for n in notes}:
+        idx = [i for i, n in enumerate(notes) if n[5] == s]
+        for i, t in zip(idx, lead_word_spaces([notes[i][4] for i in idx])):
+            notes[i] = notes[i][:4] + (t, s)
     out = [dict(kind=k, start=gap + b * bl, end=gap + (b + l) * bl, pitch=p, text=t,
                 singer=s) for k, b, l, p, t, s in notes]
     lines = []

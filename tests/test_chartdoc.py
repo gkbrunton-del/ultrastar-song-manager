@@ -285,3 +285,24 @@ def test_save_drops_the_cp1252_encoding_tag(tmp_path):
     text = p.read_bytes().decode("utf-8")
     assert "#ENCODING" not in text and "#TITLE:Café" in text and "é\n" in text
     assert os.path.exists(backup_path(str(p)))
+
+
+def test_words_ended_by_a_trailing_space_are_not_joined(tmp_path):
+    """Oasis - Half The World Away (UltraSinger): words end with a space,
+    often on a held "~ " note, instead of starting with one.  The editor,
+    Song Preview and the reports showed "wouldlike", "leavethis"."""
+    from ultrastar import chart, compare, fileio, player
+    p = tmp_path / "A - B.txt"
+    p.write_text("\n".join(["#TITLE:B", "#ARTIST:A", "#BPM:373.24", "#GAP:749",
+                            ": 297 2 7 I ", ": 300 3 4 would", ": 304 2 5 ~ ",
+                            ": 307 9 7 like ", "- 317", ": 327 3 1 to ", ": 333 6 8 leave",
+                            ": 339 6 9 ~ ", ": 349 7 0 this ", "E"]) + "\n", encoding="utf-8")
+    assert fileio.lead_word_spaces(["I ", "would", "~ ", "like "]) == ["I", " would", "~",
+                                                                       " like "]
+    doc = ChartDoc(str(p))
+    lines = player.song_lines(doc)
+    said = ["".join(t for t, _s, _f in player.lyric_parts(ln, -1)).strip() for ln in lines]
+    assert said == ["I would like", "to leave this"]
+    assert [n["text"] for n in chart.load_ultrastar(str(p))["notes"]][:4] == [
+        "I", " would", "~", " like"]
+    assert [t for *_x, t in compare.parse(str(p))[0]][4:7] == [" to", " leave", "~"]

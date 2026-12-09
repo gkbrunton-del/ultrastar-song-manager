@@ -64,6 +64,9 @@ def parse(path):
             break
     if "DUETSINGERP1" in hdr or "P1" in hdr:
         duet = True
+    from .fileio import lead_word_spaces           # trailing-space charts read the same
+    raw_notes = [n[:4] + (t,) + n[5:] for n, t in
+                 zip(raw_notes, lead_word_spaces([n[4] for n in raw_notes]))]
     bpm = float(hdr.get("BPM", "0").replace(",", ".") or 0)
     if bpm <= 0:
         raise ValueError(f"no #BPM in {path}")

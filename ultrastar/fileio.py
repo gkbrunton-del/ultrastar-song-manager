@@ -115,3 +115,20 @@ def encode_chart(text, encoding):
 def c1_count(text):
     """How many characters are C1 controls (CP1252's undefined bytes)."""
     return sum(0x80 <= ord(c) <= 0x9F for c in text)
+
+
+def lead_word_spaces(texts):
+    """Syllable texts of one singer's notes, in order -> the same texts with
+    every word break written as a space at the START of the word's first
+    syllable.  UltraStar allows either side: many charts (UltraSinger,
+    UltraStar Creator) end a word with a space instead, often on a held
+    "~ " note ("would", "~ ", "like").  Reading only leading spaces, the app
+    showed such words joined ("wouldlike").  Only spaces move; nothing else
+    in the text changes."""
+    out = list(texts)
+    for i in range(1, len(out)):
+        prev, cur = out[i - 1], out[i]
+        if prev[-1:] == " " and cur and cur[:1] != " ":
+            out[i - 1] = prev.rstrip(" ")
+            out[i] = " " + cur
+    return out

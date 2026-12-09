@@ -184,6 +184,9 @@ def parse_chart(path):
                 offset += int(_num(parts[-1]))
         elif ln.strip() == "E":
             break
+    from .fileio import lead_word_spaces           # trailing-space charts read the same
+    for n, t in zip(notes, lead_word_spaces([n["text"] for n in notes])):
+        n["text"] = t
     bpm = _num(header.get("BPM", "0"))
     if bpm <= 0:
         raise ValueError(f"{os.path.basename(path)} has no #BPM - not an UltraStar chart?")

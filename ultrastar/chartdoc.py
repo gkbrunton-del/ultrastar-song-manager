@@ -86,6 +86,12 @@ class ChartDoc:
                                  "but not edited"
             elif s.strip() == "E":
                 break
+        # a word ending in a space ("~ " then "like") reads as a leading space
+        from .fileio import lead_word_spaces
+        for sg in {n["singer"] for n in self.notes}:
+            part = [n for n in self.notes if n["singer"] == sg]
+            for n, t in zip(part, lead_word_spaces([n["text"] for n in part])):
+                n["text"] = t
         if not self.tag("BPM"):
             raise ValueError(f"{os.path.basename(path)} has no #BPM line - "
                              "not an UltraStar chart?")
