@@ -517,3 +517,39 @@ def test_align_marks_the_lyric_words_whisper_did_not_hear():
     by = {w.text: w for w in words}
     assert by["hello"].guessed and by["baz"].guessed
     assert not by["world"].guessed and not by["bar"].guessed
+
+
+def test_a_chorus_repeat_that_is_not_sung_is_left_out():
+    """World in Motion: the lyrics (album edit) sing the chorus twice, the
+    single once.  The unsung copy used to be squeezed into the 0.3 s between
+    the chorus and the next line, pushing the lines after it out of place."""
+    lyr = [["never", "gone"], ["love's", "got", "the", "world"], ["and", "I", "know"],
+           ["love's", "got", "the", "world"], ["and", "I", "know"], ["we", "want", "goals"]]
+    sung = ["never", "gone", "love's", "got", "the", "world", "and", "I", "know", "we", "want",
+            "goals"]
+    asr, t = [], 9.0
+    for i, w in enumerate(sung):
+        asr.append(Word(w, t, t + 0.4, prob=0.9))
+        t += 0.5
+    act = np.zeros(int(30 / HOP_S), dtype=bool)
+    act[int(9.0 / HOP_S):int(t / HOP_S)] = True      # singing only where it's heard
+    msgs, stats = [], {}
+    words = align.align_lyrics(lyr, asr, act, 30.0, log=msgs.append, stats=stats)
+    lyric = [w for w in words if not w.extra]
+    assert [w.text for w in lyric] == sung                # the second copy is gone
+    assert all(w.start == pytest.approx(a.start) for w, a in zip(lyric, asr))
+    assert stats["skipped_lines"] == 2
+    assert any("2 repeated lyric line(s) left out" in m for m in msgs)
+
+
+def test_an_unheard_line_with_room_to_be_sung_stays():
+    """Only repeats with no room are left out: a repeated line Whisper missed
+    in a sung stretch with time for it is still placed there."""
+    lyr = [["hey", "you"], ["hey", "you"], ["bye", "now"]]
+    asr = [Word("hey", 1.0, 1.4, prob=0.9), Word("you", 1.5, 1.9, prob=0.9),
+           Word("bye", 8.0, 8.4, prob=0.9), Word("now", 8.5, 8.9, prob=0.9)]
+    act = np.ones(int(20 / HOP_S), dtype=bool)
+    stats = {}
+    words = align.align_lyrics(lyr, asr, act, 20.0, stats=stats)
+    assert [w.text for w in words if not w.extra] == ["hey", "you", "hey", "you", "bye", "now"]
+    assert "skipped_lines" not in stats

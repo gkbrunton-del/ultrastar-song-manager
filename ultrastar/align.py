@@ -284,19 +284,65 @@ def doubt_line_starts(toks, firm, src, asr, win, act=None, start_tol=1.5,
     return dropped, pinned, touched
 
 
+# Under this much singing time per word, a run of unheard repeated lines isn't
+# sung there at all.  Measured: World in Motion's extra chorus had 0.0 s; sung
+# lines Whisper missed in fast songs had 0.1-0.2 s (Savage Garden's verses 0.21,
+# 0.25 here cost them 8 agreement points), so only "no room at all" counts.
+SQUEEZE_S = 0.05
+
+
+def unsung_repeats(lyric_lines, toks, firm, audio_end, act=None):
+    """Lyric lines to leave out: repeats of a line that was sung elsewhere
+    (Whisper heard it), sitting in a run of lines with no word heard, where
+    the singing between the sung words around the run (vocal activity `act`)
+    gives under SQUEEZE_S a word.  Lyrics of a longer edit (a chorus sung twice on the album, once
+    here) used to be squeezed into that gap: World in Motion's second chorus,
+    four lines in 6 s, pushing the lines after it out of place.
+    -> set of line indices."""
+    n = len(toks)
+    heard = {toks[k][0] for k in range(n) if firm[k] is not None}
+    key = [" ".join(norm(t) for t in ln) for ln in lyric_lines]
+    sung = {key[li] for li in heard}
+    first = {}
+    for k, (li, _) in enumerate(toks):
+        first.setdefault(li, k)
+    lines = [li for li in range(len(lyric_lines)) if li in first]
+    out, i = set(), 0
+    while i < len(lines):
+        if lines[i] in heard:
+            i += 1
+            continue
+        j = i
+        while j < len(lines) and lines[j] not in heard:
+            j += 1
+        k0 = first[lines[i]]
+        k1 = first[lines[j]] if j < len(lines) else n
+        before = [firm[m][1] for m in range(k0) if firm[m] is not None]
+        after = [firm[m][0] for m in range(k1, n) if firm[m] is not None]
+        lo, hi = (max(before) if before else 0.0), (min(after) if after else audio_end)
+        room = hi - lo
+        if act is not None and room > 0:
+            room *= active_frac(act, lo, hi)     # only time with singing in it counts
+        if room < SQUEEZE_S * (k1 - k0):
+            out |= {li for li in lines[i:j] if key[li] and key[li] in sung}
+        i = j
+    return out
+
+
 def _span(count):
     """Generous time `count` unanchored words need (seconds)."""
     return 0.6 * count + 0.4
 
 
 def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
-                 windows=None, log=None, stats=None):
+                 windows=None, log=None, stats=None, _skip=True):
     """Give every lyric word a time.  Words Whisper heard are anchors; the rest
     are spread over the *singing* between anchors.  With `windows` (from
     time-synced lyrics) every line is also confined to its own time window.
     `stats` (a dict) gets "outside": anchors dropped for falling outside their
     line's window, "anchored"/"words": lyric words pinned to a Whisper word /
-    all lyric words, and with windows "first_matched"/"timed_lines"."""
+    all lyric words, and with windows "first_matched"/"timed_lines", and
+    "skipped_lines": repeated lines left out as not sung here (unsung_repeats)."""
     toks = [(li, t) for li, ln in enumerate(lyric_lines) for t in ln]
     n = len(toks)
     first_idx = {}
@@ -366,6 +412,19 @@ def align_lyrics(lyric_lines, asr, act, audio_end, include_extras=True,
             log(f"  {doubted} doubtful Whisper anchors ignored (far from the synced line "
                 f"start), {len(pinned)} line start(s) set from the synced lyrics")
 
+    drop = unsung_repeats(lyric_lines, toks, firm, audio_end, act) if _skip else set()
+    if drop:
+        if log:
+            log(f"  {len(drop)} repeated lyric line(s) left out: not sung here (no room "
+                "between the sung lines around them; lyrics of a longer edit?)")
+        keep = [li for li in range(len(lyric_lines)) if li not in drop]
+        words = align_lyrics([lyric_lines[li] for li in keep], asr, act, audio_end,
+                             include_extras, [windows[li] for li in keep]
+                             if windows and len(windows) == len(lyric_lines) else windows,
+                             log, stats, _skip=False)
+        if stats is not None:
+            stats["skipped_lines"] = len(drop)
+        return words
     if stats is not None:
         stats["anchored"] = sum(f is not None for f in firm) - len(pinned)
         stats["words"] = n
