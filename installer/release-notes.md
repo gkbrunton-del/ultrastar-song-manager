@@ -1,4 +1,13 @@
-## What's new in 1.2.1
+## What's new in 1.2.2
+
+- **YouTube "Sign in to confirm you're not a bot"**: the Song Downloads queue now pauses (the song waits
+  instead of every song failing), and Music Search and Better Video(s) stop asking YouTube. If it keeps
+  happening, sign in to YouTube in Firefox and set **Use my YouTube login from** to *Firefox* on the
+  Song Downloads tab (off unless you choose it; your Google account is then used for YouTube).
+- **Words no longer run together** in the UltraStar File Editor and Preview Song for charts that put
+  the space at the end of a word (UltraSinger and many hand-made charts), e.g. "wouldlike".
+
+## New in 1.2.1
 
 Fixes for 1.2.0:
 - No more silent playback: muting or turning down a Watch window no longer silences every later
