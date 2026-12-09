@@ -539,6 +539,14 @@ class DownloadsTab:
                     self.log("Stopped.")
                     lib = self.app.library()
                     shutil.rmtree(batch.work_dir(lib, it["key"]), ignore_errors=True)
+                elif video.is_bot_check(text):
+                    # YouTube is throttling this PC: more downloads now only make it
+                    # last longer.  The song waits again; the queue pauses.
+                    self.running = False
+                    self.set_state(it, "waiting", "Waiting (YouTube bot check: try later)")
+                    self.log("PAUSED: " + video.BOT_CHECK)
+                    self.status.config(text="Paused: YouTube asked this PC to prove it isn't "
+                                       "a bot. Press Start again in an hour or two.")
                 else:
                     first = (text or "").strip().splitlines()[:1]
                     self.set_state(it, "failed", "Failed: " + (first[0] if first else "?")[:120])
@@ -548,7 +556,8 @@ class DownloadsTab:
                 if self.running:
                     self.root.after(10, self.next_item)
                 else:
-                    self.status.config(text="")
+                    if not video.is_bot_check(text if kind == "error" else ""):
+                        self.status.config(text="")
                     self.update_buttons()
         except Exception as e:                  # never let the poll loop die
             self.log(f"ERROR: {e}")

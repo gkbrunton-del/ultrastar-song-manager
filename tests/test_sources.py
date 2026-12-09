@@ -312,3 +312,40 @@ def test_age_restricted_videos_get_their_own_error(monkeypatch, tmp_path):
         video.max_height("https://www.youtube.com/watch?v=c023U4oQGr4")
     assert issubclass(video.AgeRestricted, video.DownloadFailed)
     assert video.AgeRestricted.expected            # worker.py: no traceback for it
+
+
+BOT_MSG = ("ERROR: [youtube] IIEVqFB4WUo: Sign in to confirm you’re not a bot. This helps "
+           "protect our community. Use --cookies-from-browser or --cookies for the "
+           "authentication.")
+
+
+def test_youtube_bot_check_gets_its_own_error(monkeypatch, tmp_path):
+    """The message from a real download (with YouTube's curly apostrophe)."""
+    from yt_dlp.utils import DownloadError
+
+    from ultrastar.sources import ytmatch
+    assert video.is_bot_check(BOT_MSG) and not video.is_bot_check(AGE_MSG)
+    assert video.explain_error(BOT_MSG) == video.BOT_CHECK and "\n" not in video.BOT_CHECK
+
+    class FakeYDL:
+        def __init__(self, opts=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download):
+            raise DownloadError(BOT_MSG)
+    monkeypatch.setattr(video, "_ydl", FakeYDL)
+    monkeypatch.setattr(ytmatch, "_ydl", FakeYDL)
+    import pytest
+    with pytest.raises(video.BotCheck):
+        video.download("https://www.youtube.com/watch?v=IIEVqFB4WUo", str(tmp_path / "d"))
+    with pytest.raises(video.BotCheck):
+        video.max_height("https://www.youtube.com/watch?v=IIEVqFB4WUo")
+    with pytest.raises(video.BotCheck):
+        ytmatch.search("Oasis Wonderwall")
+    assert video.BotCheck.expected                   # no traceback in the log

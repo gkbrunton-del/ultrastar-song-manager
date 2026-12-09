@@ -177,6 +177,11 @@ def check_songs(entries, report=lambda r: None, stop=None, check=None, **kw):
             r = (check or check_song)(e, **kw)
         except Exception as err:             # noqa: BLE001 - shown in the results
             r = Result(e, note=f"failed: {(str(err).splitlines() or [type(err).__name__])[0]}")
+            from .sources.video import BotCheck
+            if isinstance(err, BotCheck):    # YouTube is throttling: asking more makes it worse
+                out.append(r)
+                report(r)
+                break
         out.append(r)
         report(r)
     return out

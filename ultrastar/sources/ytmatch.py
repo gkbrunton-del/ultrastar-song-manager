@@ -138,8 +138,14 @@ def _ydl(opts):
 def search(query, n=SEARCH_RESULTS):
     """yt-dlp YouTube search, titles only -> [{"url", "id", "title", "channel",
     "duration", "views"}]."""
-    with _ydl({"extract_flat": True, "skip_download": True}) as y:
-        info = y.extract_info(f"ytsearch{n}:{query}", download=False)
+    from yt_dlp.utils import DownloadError
+
+    from .video import _failed
+    try:
+        with _ydl({"extract_flat": True, "skip_download": True}) as y:
+            info = y.extract_info(f"ytsearch{n}:{query}", download=False)
+    except DownloadError as e:
+        raise _failed(e) from None             # BotCheck: callers stop searching
     out = []
     for e in (info or {}).get("entries") or []:
         if not e or not e.get("id"):

@@ -649,12 +649,18 @@ class SearchTab:
                 self.root.after(150, self.pump_matcher)
 
         def failed(err):
+            from .sources.video import BOT_CHECK, BotCheck
             self.busy = None
             if r in self.rows:
                 r["vstate"] = "err"
                 r["add"] = False
                 self.show(r)
                 self.status.config(text=f"YouTube search failed: {charts.friendly(err)}")
+            if isinstance(err, BotCheck):    # throttled: stop the background lookups
+                self.background.set(False)
+                self.urgent.clear()
+                self.status.config(text="Video lookups stopped: " + BOT_CHECK)
+                return
             self.root.after(2000, self.pump_matcher)    # wait a bit after an error
         self.app.run_bg(lambda report: ytmatch.find(r["artist"], r["title"], r["length"]),
                         done, failed)

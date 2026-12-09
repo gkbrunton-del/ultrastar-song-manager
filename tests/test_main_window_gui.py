@@ -706,3 +706,21 @@ def test_generating_a_library_song_targets_its_own_folder(
     run_main_window(monkeypatch, check)
     assert seen["own"] == (str(d), "Beatles - Help (Remastered)")
     assert seen["new"] == ("", "")
+
+
+def test_youtube_bot_check_pauses_the_queue_and_keeps_the_song(dl, monkeypatch):
+    """"Sign in to confirm you're not a bot": more downloads right away only
+    keep YouTube throttling this PC, so the queue pauses and the song waits."""
+    monkeypatch.setattr(video, "list_entries", lambda u, playlist=False: entries(
+        "Blur - Song 2", "Pulp - Common People"))
+    t = dl.tab
+    t.links.insert("1.0", "https://www.youtube.com/watch?v=x")
+    t.add_links()
+    t.start()
+    t.job.events = [("error", video.BOT_CHECK)]
+    t.poll()
+    dl.root.update()
+    assert not t.running and len(t.job.started) == 1          # the next one isn't started
+    assert t.items[0]["state"] == "waiting" and "bot check" in t.items[0]["status"]
+    assert "Press Start again" in t.status.cget("text")
+    assert "PAUSED: YouTube wants this PC" in t.logbox.get("1.0", "end")

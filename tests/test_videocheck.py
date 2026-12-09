@@ -138,3 +138,15 @@ def test_result_carries_the_video_and_music_lengths(tmp_path, monkeypatch):
     e = entry(tmp_path)
     r, _ = run(e, [OFFICIAL], {OFFICIAL["url"]: 1080}, monkeypatch=monkeypatch, length=257.0)
     assert (r.video_len, r.music_len) == (258.0, 257.0)
+
+
+def test_a_bot_check_stops_the_better_video_search(tmp_path):
+    from ultrastar.sources import video
+    es = [entry(tmp_path, n) for n in ("A - One", "B - Two", "C - Three")]
+    asked = []
+
+    def check(e):
+        asked.append(e.name)
+        raise video.BotCheck()
+    got = videocheck.check_songs(es, check=check)
+    assert asked == ["A - One"] and got[0].note.startswith("failed: YouTube wants this PC")

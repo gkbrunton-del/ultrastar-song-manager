@@ -30,6 +30,17 @@ def _no_online_year_genre(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _tk_garbage_on_the_main_thread():
+    """Free each test's leftover Tk objects here, on the main thread.  Left
+    for later, Python's garbage collector may run on a worker thread (a
+    library scan) and free them there: Tcl then aborts the whole run
+    ("Windows fatal exception 0x80000003" in a scan thread)."""
+    yield
+    import gc
+    gc.collect()
+
+
+@pytest.fixture(autouse=True)
 def _no_video_probing(monkeypatch):
     """The test songs' videos are a byte of text: the Inventory's background
     video measuring (library.fill_res) would start ffprobe/ffmpeg/OpenCV on

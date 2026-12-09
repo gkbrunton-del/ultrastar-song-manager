@@ -340,3 +340,20 @@ def test_switching_to_music_search_lists_the_library_in_the_background(ms):
     fn, done = jobs[0]
     done(fn(lambda m: None))
     assert [r["own"] for r in ms.tab.rows] == ["have", "", ""]
+
+
+def test_a_youtube_bot_check_stops_the_video_lookups(ms, monkeypatch):
+    from ultrastar.sources import video
+    t = ms.tab
+    t.search()
+    asked = []
+
+    def find(artist, title, length=0):
+        asked.append(title)
+        raise video.BotCheck()
+    monkeypatch.setattr(ytmatch, "find", find)
+    t.background.set(True)
+    t.pump_matcher()
+    ms.root.update()
+    assert asked and len(asked) == 1 and not t.background.get()
+    assert "isn't a bot" in t.status.cget("text")

@@ -105,6 +105,18 @@ AGE_RESTRICTED = ("This video is age-restricted on YouTube, so it can't be downl
                   "without signing in. Pick another one.")
 
 
+BOT_CHECK = ("YouTube wants this PC to prove it isn't a bot (too many requests from it in a "
+             "short time). Wait an hour or two, then try again; updating yt-dlp can help.")
+
+
+def is_bot_check(text):
+    """YouTube's "Sign in to confirm you're not a bot": it throttles this PC's
+    address for a while.  Retrying at once only makes it last longer."""
+    t = str(text).lower().replace("’", "'")          # YouTube writes you’re
+    return any(k in t for k in ("not a bot", "confirm you're not",
+                                "isn't a bot"))      # BOT_CHECK, as the worker passes it on
+
+
 def is_age_restricted(text):
     """YouTube plays the video only to a signed-in adult.  The app never signs
     in to YouTube (no cookies), so such a video can't be downloaded."""
@@ -123,6 +135,8 @@ def explain_error(err):
         return ("YouTube won't play this video here (unavailable, removed or blocked in "
                 "your country) - choose another video for the song\n"
                 f"  (yt-dlp said: {text})")
+    if is_bot_check(text):
+        return BOT_CHECK
     if is_age_restricted(text):
         return AGE_RESTRICTED
     if not is_forbidden(err):
@@ -146,6 +160,14 @@ class DownloadFailed(RuntimeError):
     expected = True
 
 
+class BotCheck(DownloadFailed):
+    """YouTube is throttling this PC ("confirm you're not a bot"): stop asking
+    it for a while (the Downloads queue pauses, searches stop)."""
+
+    def __init__(self, msg=BOT_CHECK):
+        super().__init__(msg)
+
+
 class AgeRestricted(DownloadFailed):
     """YouTube wants a signed-in adult for this video: another video is needed
     (batch.py tries the next match when the video was picked automatically)."""
@@ -156,6 +178,8 @@ class AgeRestricted(DownloadFailed):
 
 def _failed(err):
     """yt-dlp's DownloadError -> DownloadFailed (AgeRestricted for an age check)."""
+    if is_bot_check(err):
+        return BotCheck()
     if is_age_restricted(err):
         return AgeRestricted()
     return DownloadFailed(explain_error(err))
